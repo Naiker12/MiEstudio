@@ -20,7 +20,7 @@
   --radius-card: 1rem;
   --radius-panel: 1.5rem;
 
-  /* Tipografías cargadas con next/font/google */
+  /* Tipografías locales cargadas con next/font/local (compila sin red) */
   --font-sans: var(--font-outfit), system-ui, sans-serif;
   --font-slide: var(--font-space-mono), ui-monospace, monospace;
   --font-mono: var(--font-space-mono), ui-monospace, monospace;
