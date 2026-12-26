@@ -125,9 +125,9 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
         description="Modelos Gemini Flash/Pro multimodales, embeddings e Imagen.",
         docs_url="https://aistudio.google.com/apikey",
         suggested_models={
-            "text": ["gemini-2.5-flash", "gemini-2.5-pro"],
-            "vision": ["gemini-2.5-flash", "gemini-2.5-pro"],
-            "embed": ["text-embedding-004", "gemini-embedding-001"],
+            "text": ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3-flash-preview"],
+            "vision": ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3-flash-preview"],
+            "embed": ["gemini-embedding-001", "text-embedding-004"],
             "image": [
                 "gemini-2.5-flash-image",
                 "gemini-3.1-flash-image-preview",

@@ -17,6 +17,11 @@ from typing import Any, Protocol
 from config import get_settings, load_providers_config
 from providers.catalog import PROVIDER_BY_ID
 from providers.llm import _friendly_ai_error, _redact_secret, parse_provider_ref
+from providers.rate_limit import (
+    format_rate_limit_message,
+    get_active_cooldown,
+    record_rate_limit,
+)
 
 logger = logging.getLogger("miestudio.ai")
 
@@ -376,6 +381,16 @@ def generate_image_with_meta(
         adapter = ADAPTERS.get(pid)
         if not adapter:
             continue
+        spec = PROVIDER_BY_ID.get(pid)
+        label = spec.name if spec else pid
+        active_cd = get_active_cooldown(pid, mid)
+        if active_cd is not None:
+            entry, remaining = active_cd
+            reasons.append(
+                format_rate_limit_message(label, "image", entry.info, remaining_s=remaining).rstrip(".")
+            )
+            continue
+
         try:
             raw = adapter.generate(clean_prompt, width, height, mid, timeout=timeout)
             png_bytes = _normalize_to_png(raw)
@@ -384,6 +399,22 @@ def generate_image_with_meta(
             if not out_path.exists():
                 out_path.write_bytes(png_bytes)
             return out_path, f"{pid}/{mid}", None
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429:
+                rl_info = record_rate_limit(pid, mid, exc, "image")
+                logger.warning(
+                    "Límite 429 en imagen (%s/%s): scope=%s retry=%.1fs quotaId=%s",
+                    pid,
+                    mid,
+                    rl_info.scope,
+                    rl_info.retry_after_s,
+                    rl_info.quota_id or "-",
+                )
+                reasons.append(format_rate_limit_message(label, "image", rl_info).rstrip("."))
+                continue
+            safe_detail = _redact_secret(str(exc), pid)[:200]
+            logger.warning("Fallo al generar imagen (%s/%s): %s", pid, mid, safe_detail)
+            reasons.append(_friendly_ai_error(exc, pid, "image").rstrip("."))
         except Exception as exc:  # noqa: BLE001
             safe_detail = _redact_secret(str(exc), pid)[:200]
             logger.warning("Fallo al generar imagen (%s/%s): %s", pid, mid, safe_detail)
@@ -391,7 +422,7 @@ def generate_image_with_meta(
             if "ya no está disponible" in msg:
                 reasons.append(msg.rstrip("."))
             else:
-                reasons.append(_friendly_ai_error(exc, pid).rstrip("."))
+                reasons.append(_friendly_ai_error(exc, pid, "image").rstrip("."))
 
     if reasons:
         unique_reasons = list(dict.fromkeys(reasons))

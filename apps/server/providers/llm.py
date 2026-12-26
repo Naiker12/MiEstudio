@@ -14,6 +14,11 @@ from pydantic import BaseModel
 
 from config import load_providers_config
 from providers.catalog import PROVIDER_BY_ID
+from providers.rate_limit import (
+    format_rate_limit_message,
+    get_active_cooldown,
+    record_rate_limit,
+)
 
 logger = logging.getLogger("miestudio.ai")
 
@@ -209,7 +214,7 @@ def _redact_secret(text: str, provider_id: str) -> str:
     return text
 
 
-def _friendly_ai_error(exc: Exception, provider_id: str) -> str:
+def _friendly_ai_error(exc: Exception, provider_id: str, capability: str = "") -> str:
     spec = PROVIDER_BY_ID.get(provider_id)
     label = spec.name if spec else provider_id
     if isinstance(exc, urllib.error.HTTPError):
@@ -255,11 +260,43 @@ def call_structured_json_with_meta(
 
     reasons: list[str] = []
     for pid, mid in candidates:
+        spec = PROVIDER_BY_ID.get(pid)
+        label = spec.name if spec else pid
+        active_cd = get_active_cooldown(pid, mid)
+        if active_cd is not None:
+            entry, remaining = active_cd
+            msg = format_rate_limit_message(label, capability, entry.info, remaining_s=remaining)
+            reasons.append(msg.rstrip("."))
+            continue
+
         try:
             raw = _call_single_provider(pid, mid, full_system, user, frames=frames, timeout=timeout)
             cleaned = _extract_json_block(raw)
             parsed = schema.model_validate_json(cleaned)
             return parsed, f"{pid}/{mid}", None
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429:
+                rl_info = record_rate_limit(pid, mid, exc, capability)
+                logger.warning(
+                    "Límite 429 en IA (%s %s/%s): scope=%s retry=%.1fs quotaId=%s",
+                    capability,
+                    pid,
+                    mid,
+                    rl_info.scope,
+                    rl_info.retry_after_s,
+                    rl_info.quota_id or "-",
+                )
+                reasons.append(format_rate_limit_message(label, capability, rl_info).rstrip("."))
+                continue
+            safe_detail = _redact_secret(str(exc), pid)[:200]
+            logger.warning(
+                "Fallo al llamar IA (%s %s/%s): %s",
+                capability,
+                pid,
+                mid,
+                safe_detail,
+            )
+            reasons.append(_friendly_ai_error(exc, pid, capability).rstrip("."))
         except Exception as exc:  # noqa: BLE001
             safe_detail = _redact_secret(str(exc), pid)[:200]
             logger.warning(
@@ -269,7 +306,7 @@ def call_structured_json_with_meta(
                 mid,
                 safe_detail,
             )
-            reasons.append(_friendly_ai_error(exc, pid).rstrip("."))
+            reasons.append(_friendly_ai_error(exc, pid, capability).rstrip("."))
 
     combined = " · ".join(dict.fromkeys(reasons)) if reasons else "No se obtuvo respuesta de la IA"
     return None, None, combined

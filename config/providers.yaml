@@ -1,18 +1,17 @@
 profile: hybrid
 capabilities:
   text:
-    primary: gemini/gemini-2.5-flash
-    fallback: gemini/gemini-3.1-flash-lite
+    primary: gemini/gemini-3.5-flash-lite
+    fallback: ollama/qwen3:8b
   vision:
     primary: ollama/qwen3-vl:8b
-    fallback: gemini/gemini-2.5-flash
+    fallback: gemini/gemini-3.5-flash-lite
   embed:
     primary: local/google/siglip2-base-patch16-256
     fallback: gemini/gemini-embedding-001
   transcribe:
     primary: local/faster-whisper-small
   image:
-    primary: gemini/gemini-2.5-flash-image
-    fallback: comfyui/z-image-turbo
+    primary: comfyui/z-image-turbo
 privacy:
   allow_cloud_for_video_frames: false

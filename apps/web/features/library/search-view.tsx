@@ -15,6 +15,36 @@ import {
 } from "@/lib/api";
 import { spring } from "@/components/motion/presets";
 
+const MAX_CHIPS_CACHE = 50;
+const chipsCache = new Map<string, string[]>();
+const chipsInFlight = new Map<string, Promise<string[]>>();
+
+function loadSearchChipsCached(rawQuery: string): Promise<string[]> {
+  const key = rawQuery.trim().toLowerCase();
+  if (!key) return Promise.resolve([]);
+  const cached = chipsCache.get(key);
+  if (cached) return Promise.resolve(cached);
+  const existing = chipsInFlight.get(key);
+  if (existing) return existing;
+
+  const promise = fetchSearchChips(rawQuery.trim())
+    .then((res) => {
+      if (chipsCache.size >= MAX_CHIPS_CACHE) {
+        const oldest = chipsCache.keys().next().value;
+        if (oldest !== undefined) chipsCache.delete(oldest);
+      }
+      chipsCache.set(key, res.chips);
+      return res.chips;
+    })
+    .catch(() => [])
+    .finally(() => {
+      chipsInFlight.delete(key);
+    });
+
+  chipsInFlight.set(key, promise);
+  return promise;
+}
+
 export function SearchView() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -41,7 +71,7 @@ export function SearchView() {
     }
   }, []);
 
-  // Sección 7.2 paso 4: Los resultados salen primero; las fichas llegan después
+  // Sección 7.2 paso 4: Los resultados salen primero; las fichas llegan una sola vez y se cachean
   useEffect(() => {
     let active = true;
     const trimmed = initialQuery.trim();
@@ -60,16 +90,9 @@ export function SearchView() {
       }
     })();
 
-    if (trimmed) {
-      (async () => {
-        try {
-          const chipsRes = await fetchSearchChips(trimmed);
-          if (active) setChips(chipsRes.chips);
-        } catch {
-          if (active) setChips([]);
-        }
-      })();
-    }
+    void loadSearchChipsCached(trimmed).then((resolved) => {
+      if (active) setChips(resolved);
+    });
 
     return () => {
       active = false;
@@ -80,14 +103,17 @@ export function SearchView() {
     e.preventDefault();
     const trimmed = query.trim();
     const nextUrl = trimmed ? `/search?q=${encodeURIComponent(trimmed)}` : "/search";
+    if (trimmed === initialQuery.trim()) {
+      void runSearch(trimmed, []);
+      if (trimmed) {
+        void loadSearchChipsCached(trimmed).then(setChips);
+      } else {
+        setChips([]);
+      }
+      return;
+    }
     setChips([]);
     router.replace(nextUrl);
-    void runSearch(trimmed, []);
-    if (trimmed) {
-      void fetchSearchChips(trimmed)
-        .then((res) => setChips(res.chips))
-        .catch(() => setChips([]));
-    }
   };
 
   const removeChip = (chipToRemove: string) => {

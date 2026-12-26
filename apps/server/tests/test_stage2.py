@@ -13,7 +13,10 @@ def test_search_fts_diacritics_chips_and_similar(
 ) -> None:
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
+    cfg_path = tmp_path / "providers.yaml"
+    cfg_path.write_text("profile: hybrid\ncapabilities: {}\n", encoding="utf-8")
     monkeypatch.setenv("MIESTUDIO_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("MIESTUDIO_PROVIDERS_CONFIG", str(cfg_path))
 
     import db
     from domain.models import Asset, Scene
