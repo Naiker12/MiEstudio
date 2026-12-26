@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion } from "motion/react";
 import { toast } from "sonner";
 import {
+  AlertTriangle,
   ArrowLeft,
   Bookmark,
   Check,
@@ -14,6 +15,7 @@ import {
   Cloud,
   Copy,
   Download,
+  Film,
   Heart,
   Loader2,
   MessageCircle,
@@ -24,7 +26,14 @@ import {
   Sun,
 } from "lucide-react";
 
-import { fetchProject, mediaUrl, patchProject } from "@/lib/api";
+import {
+  exportProjectMp4Url,
+  fetchIntegrationsStatus,
+  fetchProject,
+  markProjectPublished,
+  mediaUrl,
+  patchProject,
+} from "@/lib/api";
 import { spring } from "@/components/motion/presets";
 import { ExportModal } from "./export-modal";
 import { exportProjectToEditablePptx } from "./export-pptx";
@@ -43,12 +52,29 @@ export function PublishView({ projectId }: { projectId: string }) {
     queryFn: () => fetchProject(projectId),
   });
 
+  const { data: integrations } = useQuery({
+    queryKey: ["integrations-status"],
+    queryFn: fetchIntegrationsStatus,
+    staleTime: 30_000,
+  });
+
   const captionMutation = useMutation({
     mutationFn: (caption: string) => patchProject(projectId, { caption }),
     onSuccess: (updated) => {
       queryClient.setQueryData(["project", projectId], updated);
       setEditingCaption(false);
       toast.success("Texto de la publicación guardado.");
+    },
+  });
+
+  const publishMutation = useMutation({
+    mutationFn: (published: boolean) => markProjectPublished(projectId, published),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(["project", projectId], updated);
+      toast.success(updated.message ?? "Estado de publicación actualizado.");
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : "No se pudo actualizar.");
     },
   });
 
@@ -83,14 +109,16 @@ export function PublishView({ projectId }: { projectId: string }) {
     }
   };
 
-  // E12: Transición ampliando "Abriendo en Canva…" + descarga PPTX editable
+  const canvaConnected = Boolean(integrations?.canva.connected);
+
+  // E12: Descarga PPTX editable para Canva con pasos claros (sin API externa obligatoria)
   const handleOpenCanva = async () => {
     setOpeningCanva(true);
     try {
       const filename = await exportProjectToEditablePptx(project);
       await new Promise((resolve) => setTimeout(resolve, 650));
       toast.success(
-        `Listo: ${filename} descargado. En Canva pulsa Crear → Importar archivo.`,
+        `Descargado ${filename}. En Canva pulsa Crear → Importar archivo para editar textos y fotos.`,
       );
     } catch {
       toast.error("No se pudo generar el PPTX para Canva.");
@@ -118,7 +146,9 @@ export function PublishView({ projectId }: { projectId: string }) {
               className="flex flex-col items-center gap-4 rounded-panel bg-lime px-10 py-8 text-center shadow-2xl"
             >
               <Palette className="size-10 text-ink" />
-              <p className="text-xl font-bold text-ink">Abriendo en Canva…</p>
+              <p className="text-xl font-bold text-ink">
+                {canvaConnected ? "Preparando envío a Canva…" : "Preparando archivo para Canva…"}
+              </p>
               <p className="text-sm text-ink/75">
                 Generando PPTX con textos, formas e imágenes editables
               </p>
@@ -182,7 +212,15 @@ export function PublishView({ projectId }: { projectId: string }) {
             </div>
 
             {/* Diapositiva actual con transición */}
-            <div className={`relative w-full overflow-hidden bg-surface ${project.format === "1:1" ? "aspect-square" : "aspect-[4/5]"}`}>
+            <div
+              className={`relative mx-auto w-full overflow-hidden bg-surface ${
+                project.format === "1:1"
+                  ? "aspect-square"
+                  : project.format === "9:16"
+                    ? "aspect-[9/16] max-h-[540px] w-auto"
+                    : "aspect-[4/5]"
+              }`}
+            >
               <AnimatePresence mode="wait">
                 {currentSlide?.renderUrl && (
                   <motion.img
@@ -263,8 +301,13 @@ export function PublishView({ projectId }: { projectId: string }) {
               className="flex w-full items-center justify-center gap-2 rounded-full bg-lime px-5 py-3 text-sm font-semibold text-ink transition-transform hover:scale-[1.01]"
             >
               <Palette className="size-4" />
-              Abrir en Canva
+              {canvaConnected ? "Descargar / Enviar a Canva" : "Descargar para Canva"}
             </button>
+            <p className="px-2 text-[11px] leading-snug text-muted">
+              {canvaConnected
+                ? "Tu cuenta de Canva está conectada. El archivo conserva textos y fotos editables."
+                : "Descarga un archivo editable. En Canva pulsa Crear → Subir / Importar archivo."}
+            </p>
             <button
               type="button"
               onClick={() => setExportOpen(true)}
@@ -273,18 +316,57 @@ export function PublishView({ projectId }: { projectId: string }) {
               <Download className="size-4" />
               Descargar todo
             </button>
+            <a
+              href={exportProjectMp4Url(project.id, 2.5)}
+              className="flex w-full items-center justify-center gap-2 rounded-full border border-ink/20 bg-cream px-5 py-2.5 text-sm font-semibold text-ink transition-colors hover:bg-surface"
+            >
+              <Film className="size-4" />
+              Exportar Reel (MP4 9:16)
+            </a>
+            <button
+              type="button"
+              disabled={publishMutation.isPending}
+              onClick={() => publishMutation.mutate(!project.publishedAt)}
+              className={`flex w-full items-center justify-center gap-2 rounded-full px-5 py-2.5 text-xs font-semibold transition-colors disabled:opacity-60 ${
+                project.publishedAt
+                  ? "bg-lime-soft text-ink"
+                  : "border border-border bg-card text-ink/80 hover:bg-surface"
+              }`}
+            >
+              <Check className="size-3.5" />
+              {project.publishedAt
+                ? "Publicado (pulsa para desmarcar)"
+                : "Marcar como publicado"}
+            </button>
           </div>
 
-          {/* E11: Revisión de diseño con checks escalonados */}
+          <div className="rounded-2xl border border-border bg-cream p-3.5 text-xs text-ink/80">
+            <p className="font-bold text-ink">Publicar asistido (móvil)</p>
+            <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-[11px]">
+              <li>Descarga PNG/PDF o exporta el Reel MP4 9:16.</li>
+              <li>Copia el texto de publicación aquí abajo.</li>
+              <li>Pásalo a tu celular y súbelo a Instagram o TikTok.</li>
+              <li>Márcalo como publicado para llevar control.</li>
+            </ol>
+          </div>
+
+          {/* E11: Revisión de diseño ampliada (contraste, desbordamiento, calidad y signos) */}
           <div className="space-y-2.5">
-            <h2 className="text-sm font-bold text-ink">Revisión de diseño</h2>
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-bold text-ink">Revisión antes de exportar</h2>
+              {(project.warnings?.length ?? 0) > 0 && (
+                <span className="rounded-full bg-pink/60 px-2 py-0.5 text-[11px] font-semibold text-ink">
+                  {project.warnings?.length} avisos
+                </span>
+              )}
+            </div>
             <ul className="space-y-2.5 rounded-2xl bg-lime-soft p-4">
               {(project.checks ?? []).map((chk, idx) => (
                 <motion.li
                   key={chk.key}
                   initial={{ opacity: 0, x: -8 }}
                   animate={{ opacity: 1, x: 0 }}
-                  transition={{ ...spring, delay: idx * 0.3 }}
+                  transition={{ ...spring, delay: idx * 0.14 }}
                   className="flex items-center gap-2.5 text-sm font-medium text-ink"
                 >
                   <span
@@ -292,12 +374,31 @@ export function PublishView({ projectId }: { projectId: string }) {
                       chk.ok ? "bg-lime text-ink" : "bg-pink text-ink"
                     }`}
                   >
-                    <Check className="size-3" strokeWidth={3} />
+                    {chk.ok ? (
+                      <Check className="size-3" strokeWidth={3} />
+                    ) : (
+                      <AlertTriangle className="size-3" strokeWidth={2.6} />
+                    )}
                   </span>
                   {chk.label}
                 </motion.li>
               ))}
             </ul>
+            {project.warnings && project.warnings.length > 0 && (
+              <ul className="space-y-1.5 rounded-2xl border border-pink-strong/40 bg-pink/20 p-3 text-xs text-ink">
+                {project.warnings.slice(0, 6).map((w, idx) => (
+                  <li key={`${w.code}-${w.slideId ?? "all"}-${idx}`} className="flex items-start gap-2">
+                    <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-ink/80" />
+                    <span>{w.message}</span>
+                  </li>
+                ))}
+                {project.warnings.length > 6 && (
+                  <li className="text-[11px] text-ink/70">
+                    y {project.warnings.length - 6} avisos más.
+                  </li>
+                )}
+              </ul>
+            )}
           </div>
 
           {/* Texto de la publicación */}

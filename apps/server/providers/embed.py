@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import os
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,35 @@ _load_attempted = False
 def siglip_enabled() -> bool:
     """SigLIP 2 se activa explícitamente (MIESTUDIO_ENABLE_SIGLIP=1) si torch+transformers existen."""
     return os.getenv("MIESTUDIO_ENABLE_SIGLIP", "0") == "1"
+
+
+def siglip_installed() -> bool:
+    return (
+        importlib.util.find_spec("torch") is not None
+        and importlib.util.find_spec("transformers") is not None
+    )
+
+
+def siglip_status() -> dict[str, Any]:
+    installed = siglip_installed()
+    enabled = siglip_enabled()
+    active = installed and enabled
+    if active:
+        label = "Activa"
+        hint = "Tus clips y búsquedas usan comprensión por significado además de palabras."
+    elif installed and not enabled:
+        label = "Instalada (desactivada)"
+        hint = "Activa MIESTUDIO_ENABLE_SIGLIP=1 en .env y pulsa Reindexar."
+    else:
+        label = "No instalada"
+        hint = "Sigue funcionando la búsqueda por palabras. Para activarla instala el paquete opcional de IA local."
+    return {
+        "installed": installed,
+        "enabled": enabled,
+        "active": active,
+        "label": label,
+        "hint": hint,
+    }
 
 
 def _load_siglip() -> tuple[Any, Any] | tuple[None, None]:

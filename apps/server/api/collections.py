@@ -46,6 +46,10 @@ class CreateCollectionRequest(BaseModel):
     name: str = Field(..., min_length=1, max_length=128)
 
 
+class RenameCollectionRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=128)
+
+
 class AddCollectionItemsRequest(BaseModel):
     assetIds: list[str] = Field(..., min_length=1)
 
@@ -207,6 +211,49 @@ def get_collection(collection_id: str) -> dict[str, Any]:
             "itemsCount": len(items),
             "items": [asset_to_dict(a) for a in items],
         }
+
+
+@router.patch("/{collection_id}")
+def rename_collection(collection_id: str, body: RenameCollectionRequest) -> dict[str, Any]:
+    if collection_id.startswith("smart:"):
+        raise HTTPException(status_code=400, detail="Las carpetas automáticas no se pueden renombrar.")
+    clean = body.name.strip()
+    if not clean:
+        raise HTTPException(status_code=400, detail="El nombre es obligatorio.")
+    with db_write_lock:
+        with SessionLocal() as session:
+            col = session.execute(
+                select(Collection).where(Collection.id == collection_id)
+            ).scalar_one_or_none()
+            if not col:
+                raise HTTPException(status_code=404, detail="Colección no encontrada.")
+            col.name = clean
+            col.updated_at = utcnow()
+            session.commit()
+            session.refresh(col)
+            return {
+                "id": col.id,
+                "name": col.name,
+                "kind": col.kind,
+                "message": f"Colección renombrada a «{col.name}».",
+            }
+
+
+@router.delete("/{collection_id}")
+def delete_collection(collection_id: str) -> dict[str, Any]:
+    if collection_id.startswith("smart:"):
+        raise HTTPException(status_code=400, detail="Las carpetas automáticas no se pueden eliminar.")
+    with db_write_lock:
+        with SessionLocal() as session:
+            col = session.execute(
+                select(Collection).where(Collection.id == collection_id)
+            ).scalar_one_or_none()
+            if not col:
+                raise HTTPException(status_code=404, detail="Colección no encontrada.")
+            name = col.name
+            session.delete(col)
+            session.commit()
+    return {"deleted": True, "id": collection_id, "message": f"Colección «{name}» eliminada."}
 
 
 @router.post("/{collection_id}/items")

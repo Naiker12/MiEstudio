@@ -37,9 +37,16 @@ class Slide(BaseModel):
     layout: str
 
 
+class CoverVariant(BaseModel):
+    angle: str = ""
+    headline: str
+    body: str
+
+
 class CarouselPlan(BaseModel):
     style_name: str
     traits: list[str]
     palette: list[str]
     slides: list[Slide]
     caption: str
+    cover_variants: list[CoverVariant] = []

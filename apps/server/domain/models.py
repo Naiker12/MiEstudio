@@ -116,6 +116,10 @@ class Scene(Base):
     frame_paths: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     phash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     transcript: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    quality_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    best_frame: Mapped[str | None] = mapped_column(Text, nullable=True)
+    focus_x: Mapped[float] = mapped_column(Float, nullable=False, default=0.5)
+    focus_y: Mapped[float] = mapped_column(Float, nullable=False, default=0.5)
 
     asset: Mapped[Asset] = relationship(back_populates="scenes")
     scene_tags: Mapped[list[SceneTag]] = relationship(
@@ -184,6 +188,7 @@ class BrandKit(Base):
     font_heading: Mapped[str] = mapped_column(String(64), nullable=False, default="Space Mono")
     font_body: Mapped[str] = mapped_column(String(64), nullable=False, default="Outfit")
     tone: Mapped[str] = mapped_column(String(128), nullable=False, default="cercano y creativo")
+    forbidden_phrases: Mapped[str] = mapped_column(Text, nullable=False, default="")
     logo_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
@@ -200,12 +205,17 @@ class Project(Base):
     )
     title: Mapped[str] = mapped_column(String(256), nullable=False)
     idea: Mapped[str] = mapped_column(Text, nullable=False)
-    format: Mapped[str] = mapped_column(String(16), nullable=False, default="4:5")  # 4:5 | 1:1
+    format: Mapped[str] = mapped_column(String(16), nullable=False, default="4:5")  # 4:5 | 1:1 | 9:16
+    template_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     style_name: Mapped[str] = mapped_column(String(128), nullable=False, default="Collage de recortes")
     style_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
     caption: Mapped[str] = mapped_column(Text, nullable=False, default="")
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="draft", index=True)
     source_asset_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    source_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    trashed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
@@ -228,6 +238,7 @@ class Slide(Base):
     role: Mapped[str] = mapped_column(String(24), nullable=False, default="content")  # cover | content | cta
     label: Mapped[str] = mapped_column(String(64), nullable=False, default="Diapositiva")
     content_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    variants_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     render_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     version_num: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     updated_at: Mapped[datetime] = mapped_column(
@@ -330,3 +341,84 @@ class DuplicateItem(Base):
 
     group: Mapped[DuplicateGroup] = relationship(back_populates="items")
     asset: Mapped[Asset] = relationship()
+
+
+class Source(Base):
+    """Fuente de entrada para carruseles: texto pegado, enlace web, PDF o nota de voz."""
+
+    __tablename__ = "sources"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    kind: Mapped[str] = mapped_column(String(24), nullable=False, default="text")  # text | url | pdf | voice
+    title: Mapped[str] = mapped_column(String(256), nullable=False, default="Fuente")
+    origin: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    raw_text: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    meta_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class BrandRule(Base):
+    """Reglas aprendidas del historial SlideVersion, siempre aprobadas por el usuario antes de usarse."""
+
+    __tablename__ = "brand_rules"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    brand_kit_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("brand_kits.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    rule_key: Mapped[str] = mapped_column(String(64), nullable=False, default="custom")
+    rule_text: Mapped[str] = mapped_column(Text, nullable=False)
+    evidence: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="suggested", index=True)  # suggested | approved | rejected
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class SlideAsset(Base):
+    """Relación real entre diapositiva y clip de la biblioteca para 'Usado en N carruseles'."""
+
+    __tablename__ = "slide_assets"
+
+    slide_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("slides.id", ondelete="CASCADE"), primary_key=True
+    )
+    asset_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("assets.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    start_s: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+
+
+class Attachment(Base):
+    """Foto subida por el usuario para repartir entre las diapositivas de una idea."""
+
+    __tablename__ = "attachments"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    project_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("projects.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    original_name: Mapped[str] = mapped_column(String(512), nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(128), nullable=False, default="image/jpeg")
+    path: Mapped[str] = mapped_column(Text, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    size: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class DesignTemplate(Base):
+    """Plantillas reutilizables de carrusel y estilos extraídos de imágenes de referencia."""
+
+    __tablename__ = "templates"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    category: Mapped[str] = mapped_column(String(48), nullable=False, default="completa", index=True)
+    format: Mapped[str] = mapped_column(String(16), nullable=False, default="4:5")
+    style_name: Mapped[str] = mapped_column(String(128), nullable=False, default="Collage de recortes")
+    definition_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    thumbnail_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_builtin: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

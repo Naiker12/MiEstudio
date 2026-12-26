@@ -1,267 +1,39 @@
+"""Orquestación de generación y render de carruseles.
+
+Las reglas de negocio viven en apps/server/services/studio/:
+- styles.py   (marcas y presets de estilo)
+- selector.py (selección de clips activos)
+- planner.py  (guion y variantes de portada)
+- checks.py   (revisión de márgenes, contraste y redacción)
+- editor.py   (parches JSON por instrucción)
+"""
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
-from pydantic import BaseModel
-
 from config import get_settings
 from db import SessionLocal, db_write_lock
-from domain.models import Asset, BrandKit, Job, Project, Slide, SlideVersion, utcnow
+from domain.models import Attachment, Job, Project, Scene, Slide, SlideAsset, SlideVersion, utcnow
 from pipelines.events import emit_event
 from pipelines.renderer import render_html_to_png
-from pipelines.search_index import hybrid_search
-from providers.base import CarouselPlan
-from providers.llm import call_structured_json
+from services.studio.checks import analyze_carousel_warnings, run_carousel_checks
+from services.studio.editor import (
+    SlidePatchSchema,
+    apply_slide_instruction,
+    apply_slide_instruction_with_meta,
+)
+from services.studio.planner import plan_slides as _plan_slides
+from services.studio.styles import (
+    DEFAULT_BRAND_KITS,
+    STYLE_PRESETS,
+    seed_default_brand_kits,
+)
 from templates.slide_template import render_slide_html
-
-
-class SlidePatchSchema(BaseModel):
-    headline: str | None = None
-    body: str | None = None
-    bg_color: str | None = None
-    accent_color: str | None = None
-    highlight_color: str | None = None
-    text_color: str | None = None
-    layout: str | None = None
-    show_stickers: bool | None = None
-    show_tape: bool | None = None
-
-DEFAULT_BRAND_KITS = [
-    {
-        "id": "cafe-sol",
-        "name": "Café Sol",
-        "handle": "@cafesol",
-        "icon_name": "sun",
-        "primary_color": "#dfe600",
-        "secondary_color": "#f2c1ea",
-        "accent_color": "#ad99d5",
-        "dark_color": "#2b2723",
-        "font_heading": "Space Mono",
-        "font_body": "Outfit",
-        "tone": "cálido, cercano y creativo",
-    },
-    {
-        "id": "taller-nube",
-        "name": "Taller Nube",
-        "handle": "@tallernube",
-        "icon_name": "cloud",
-        "primary_color": "#dfe600",
-        "secondary_color": "#e793cc",
-        "accent_color": "#9db4ee",
-        "dark_color": "#2b2723",
-        "font_heading": "Space Mono",
-        "font_body": "Outfit",
-        "tone": "práctico, claro y directo",
-    },
-]
-
-STYLE_PRESETS: dict[str, dict[str, Any]] = {
-    "Collage de recortes": {
-        "name": "Collage de recortes",
-        "traits": ["Textura papel", "Recortes foto", "Stickers", "Bordes rasgados"],
-        "palette": ["#dfe600", "#f2c1ea", "#e793cc", "#ad99d5", "#2b2723"],
-    },
-    "Editorial limpio": {
-        "name": "Editorial limpio",
-        "traits": ["Tipografía amplia", "Mucho aire", "Marco crema", "Alto contraste"],
-        "palette": ["#f7f2ea", "#2b2723", "#dfe600", "#ad99d5", "#ebe6e6"],
-    },
-    "Bloques pop": {
-        "name": "Bloques pop",
-        "traits": ["Color intenso", "Tarjetas sólidas", "Lima y rosa", "Ritmo ágil"],
-        "palette": ["#dfe600", "#e793cc", "#ad99d5", "#f7f2ea", "#2b2723"],
-    },
-}
-
-
-def seed_default_brand_kits() -> None:
-    with db_write_lock:
-        with SessionLocal() as session:
-            for kit in DEFAULT_BRAND_KITS:
-                exists = session.execute(
-                    select(BrandKit).where(BrandKit.id == kit["id"])
-                ).scalar_one_or_none()
-                if not exists:
-                    session.add(BrandKit(**kit))
-            session.commit()
-
-
-def _clean_topic(idea: str) -> str:
-    topic = re.sub(r"\s+", " ", idea).strip()
-    return topic if topic else "Mi nuevo proyecto creativo"
-
-
-def _plan_slides(
-    idea: str,
-    style_name: str,
-    palette: list[str],
-    brand_name: str,
-    source_asset_id: str | None = None,
-) -> tuple[list[dict[str, Any]], str]:
-    topic = _clean_topic(idea)
-    short_topic = topic[:52].rstrip(".,;:")
-    bg_pink = palette[1] if len(palette) > 1 else "#f2c1ea"
-    bg_lime = palette[0] if palette else "#dfe600"
-    bg_lavender = palette[3] if len(palette) > 3 else "#ad99d5"
-    bg_cream = "#f7f2ea"
-    accent_pink = palette[2] if len(palette) > 2 else "#e793cc"
-
-    # Seleccionar fotogramas reales de la biblioteca del usuario
-    matched_assets: list[Asset] = []
-    search_res = hybrid_search(query=topic, limit=8)
-    matched_assets = [a for a in search_res["assets"] if a.thumb_path]
-    if not matched_assets:
-        with SessionLocal() as session:
-            fallback_assets = (
-                session.execute(
-                    select(Asset)
-                    .where(Asset.thumb_path.is_not(None))
-                    .order_by(Asset.created_at.desc())
-                    .limit(8)
-                )
-                .scalars()
-                .all()
-            )
-            matched_assets = list(fallback_assets)
-
-    # Priorizar clip seleccionado explícitamente en modo "Reutilizar contenido"
-    if source_asset_id:
-        pinned = next((a for a in matched_assets if a.id == source_asset_id), None)
-        if pinned:
-            matched_assets = [pinned] + [a for a in matched_assets if a.id != source_asset_id]
-
-    def _pick_asset(idx: int) -> Asset | None:
-        if not matched_assets:
-            return None
-        return matched_assets[idx % len(matched_assets)]
-
-    ai_plan, _ai_src = call_structured_json(
-        "text",
-        system=(
-            "Eres director creativo de carruseles para redes sociales en español. "
-            "Crea un guion de exactamente 6 diapositivas: 1 'cover', 4 'content' y 1 'cta'. "
-            "Titulares cortos y potentes, cuerpos claros (máx 2 frases) y visual_query breve para buscar clips."
-        ),
-        user=f"Idea: {topic}\nMarca: {brand_name}\nEstilo preferido: {style_name}",
-        schema=CarouselPlan,
-        timeout=18.0,
-    )
-    caption = (
-        f"Así aplico «{short_topic}» en mi día a día con {brand_name}. "
-        "Desliza para ver el paso a paso y guarda esta guía para cuando la necesites.\n\n"
-        "#Contenido #Creadores #Productividad #MiEstudio"
-    )
-    if ai_plan and len(ai_plan.slides) >= 4:
-        specs = []
-        default_bgs = [bg_pink, bg_cream, bg_lavender, bg_cream, bg_lime, bg_pink]
-        for idx, s in enumerate(ai_plan.slides[:8]):
-            bg_c = default_bgs[idx % len(default_bgs)]
-            specs.append(
-                {
-                    "role": s.role if s.role in ("cover", "content", "cta") else ("cover" if idx == 0 else "content"),
-                    "label": s.headline[:28].strip() or f"Diapositiva {idx + 1}",
-                    "headline": s.headline.strip(),
-                    "body": s.body.strip(),
-                    "visual_query": s.visual_query.strip() or topic,
-                    "bg_color": bg_c,
-                    "accent_color": bg_lavender if bg_c != bg_lavender else accent_pink,
-                    "highlight_color": bg_lime if bg_c != bg_lime else "#f7f2ea",
-                    "layout": s.layout if s.layout in ("centered", "collage") else ("centered" if idx == 0 else "collage"),
-                }
-            )
-        if ai_plan.caption.strip():
-            caption = ai_plan.caption.strip()
-    else:
-        specs = [
-            {
-                "role": "cover",
-                "label": "Portada",
-                "headline": short_topic.upper(),
-                "body": f"Guía práctica en 6 pasos con {brand_name}.",
-                "visual_query": topic,
-                "bg_color": bg_pink,
-                "accent_color": bg_lavender,
-                "highlight_color": bg_lime,
-                "layout": "centered",
-            },
-            {
-                "role": "content",
-                "label": "El punto de partida",
-                "headline": "Empieza por lo que más tiempo te quita",
-                "body": f"Antes de cambiar todo en «{short_topic}», identifica una tarea repetitiva y documéntala en 3 pasos.",
-                "visual_query": f"{topic} escritorio",
-                "bg_color": bg_cream,
-                "accent_color": bg_pink,
-                "highlight_color": bg_lime,
-                "layout": "collage",
-            },
-            {
-                "role": "content",
-                "label": "Sistema simple",
-                "headline": "Crea un flujo repetible",
-                "body": "Guarda tus mejores clips, plantillas y mensajes en un solo lugar para no partir de cero cada semana.",
-                "visual_query": f"{topic} rutina",
-                "bg_color": bg_lavender,
-                "accent_color": accent_pink,
-                "highlight_color": bg_lime,
-                "layout": "collage",
-            },
-            {
-                "role": "content",
-                "label": "Resultados reales",
-                "headline": "Mide qué te funciona mejor",
-                "body": "Revisa qué piezas generan más guardados y convierte esos mismos clips en nuevos carruseles.",
-                "visual_query": f"{topic} resultados",
-                "bg_color": bg_cream,
-                "accent_color": bg_lavender,
-                "highlight_color": bg_lime,
-                "layout": "collage",
-            },
-            {
-                "role": "content",
-                "label": "Tu biblioteca viva",
-                "headline": "Reutiliza tus mejores tomas",
-                "body": "Un solo video bien grabado te da portada, fotogramas de apoyo y contexto real para toda la semana.",
-                "visual_query": f"{topic} video",
-                "bg_color": bg_lime,
-                "accent_color": accent_pink,
-                "highlight_color": "#f7f2ea",
-                "layout": "collage",
-            },
-            {
-                "role": "cta",
-                "label": "Cierre",
-                "headline": "Guarda este carrusel y pruébalo hoy",
-                "body": f"Cuéntame en comentarios qué parte de «{short_topic}» quieres ver paso a paso.",
-                "visual_query": topic,
-                "bg_color": bg_pink,
-                "accent_color": bg_lavender,
-                "highlight_color": bg_lime,
-                "layout": "centered",
-            },
-        ]
-
-    slides_out: list[dict[str, Any]] = []
-    for idx, spec in enumerate(specs):
-        chosen = _pick_asset(idx)
-        slides_out.append(
-            {
-                **spec,
-                "style_name": style_name,
-                "show_stickers": True,
-                "show_tape": True,
-                "media_asset_id": chosen.id if chosen else None,
-                "media_thumb_path": chosen.thumb_path if chosen else None,
-            }
-        )
-
-    return slides_out, caption
 
 
 def _render_slide_png(
@@ -302,26 +74,6 @@ def _render_slide_png(
     return out_path
 
 
-def run_carousel_checks(slides: list[Slide], palette: list[str]) -> list[dict[str, Any]]:
-    """Revisión rápida de diseño (usada en Etapa 3 y Etapa 4)."""
-    margins_ok = True
-    consistent_ok = True
-    palette_ok = len(palette) >= 2
-    for s in slides:
-        data = json.loads(s.content_json or "{}")
-        headline = str(data.get("headline") or "")
-        body = str(data.get("body") or "")
-        if len(headline) > 110 or len(body) > 260:
-            margins_ok = False
-        if not data.get("bg_color"):
-            consistent_ok = False
-    return [
-        {"key": "margins", "label": "Texto dentro del margen", "ok": margins_ok},
-        {"key": "consistency", "label": "Mismo diseño en todas", "ok": consistent_ok},
-        {"key": "brand", "label": "Coincide con tu marca", "ok": palette_ok},
-    ]
-
-
 def generate_project_carousel(project_id: str) -> None:
     """Pipeline completo Sección 7.3: idea → estilo → guion → fotogramas → HTML → PNG."""
     with SessionLocal() as session:
@@ -338,11 +90,42 @@ def generate_project_carousel(project_id: str) -> None:
         style_name = project.style_name or "Collage de recortes"
         brand_name = project.brand_kit.name if project.brand_kit else "MiEstudio"
         brand_handle = project.brand_kit.handle if project.brand_kit else "@miestudio"
+        brand_tone = project.brand_kit.tone if project.brand_kit else ""
+        forbidden_phrases = (project.brand_kit.forbidden_phrases or "") if project.brand_kit else ""
         source_asset_id = project.source_asset_id
+        source_id = project.source_id
+        brand_kit_id = project.brand_kit_id
+        try:
+            initial_meta = json.loads(project.style_json or "{}")
+        except json.JSONDecodeError:
+            initial_meta = {}
+        requested_slide_count = max(3, min(10, int(initial_meta.get("requestedSlideCount") or 6)))
 
-    preset = STYLE_PRESETS.get(style_name, STYLE_PRESETS["Collage de recortes"])
-    palette = list(preset["palette"])
-    traits = list(preset["traits"])
+    base_preset = dict(STYLE_PRESETS.get(style_name, STYLE_PRESETS["Collage de recortes"]))
+    palette = (
+        list(initial_meta["palette"])
+        if isinstance(initial_meta.get("palette"), list) and len(initial_meta["palette"]) >= 2
+        else list(base_preset["palette"])
+    )
+    traits = (
+        list(initial_meta["traits"])
+        if isinstance(initial_meta.get("traits"), list) and initial_meta["traits"]
+        else list(base_preset["traits"])
+    )
+    preset = {
+        **initial_meta,
+        "name": str(initial_meta.get("name") or base_preset["name"]),
+        "palette": palette,
+        "traits": traits,
+        "requestedSlideCount": requested_slide_count,
+    }
+    template_slide_types = (
+        list(initial_meta["slide_types"])
+        if isinstance(initial_meta.get("slide_types"), list)
+        else []
+    )
+    template_show_stickers = initial_meta.get("show_stickers")
+    template_show_tape = initial_meta.get("show_tape")
 
     try:
         # 1) Estilo
@@ -362,19 +145,77 @@ def generate_project_carousel(project_id: str) -> None:
         )
 
         # 2) Guion + selección de fotogramas reales
-        planned_specs, caption = _plan_slides(
+        planned_specs, caption, fallback_reason = _plan_slides(
             idea=idea,
             style_name=preset["name"],
             palette=palette,
             brand_name=brand_name,
             source_asset_id=source_asset_id,
+            source_id=source_id,
+            brand_kit_id=brand_kit_id,
+            brand_tone=brand_tone,
+            forbidden_phrases=forbidden_phrases,
+            slide_count=requested_slide_count,
         )
+
+        # Aplicar preferencias de la plantilla / estilo personalizado
+        content_idx = 0
+        for spec in planned_specs:
+            if isinstance(template_show_stickers, bool):
+                spec["show_stickers"] = template_show_stickers
+            if isinstance(template_show_tape, bool):
+                spec["show_tape"] = template_show_tape
+            if spec.get("role") == "content" and template_slide_types:
+                preferred = str(template_slide_types[content_idx % len(template_slide_types)] or "").strip()
+                if preferred in ("standard", "checklist", "quote", "comparison", "before_after"):
+                    spec["slide_type"] = preferred
+                content_idx += 1
+
+        # Si el usuario subió fotos adjuntas para esta idea, repartirlas entre las diapositivas
+        with SessionLocal() as session:
+            project_attachments = (
+                session.execute(
+                    select(Attachment)
+                    .where(Attachment.project_id == project_id)
+                    .order_by(Attachment.created_at.asc())
+                )
+                .scalars()
+                .all()
+            )
+        valid_attachments = [a for a in project_attachments if a.path and Path(a.path).is_file()]
+        if valid_attachments:
+            for idx, spec in enumerate(planned_specs):
+                att = valid_attachments[idx % len(valid_attachments)]
+                spec["media_thumb_path"] = att.path
+                spec["media_asset_id"] = None
+                spec["media_scene_id"] = None
+                spec["media_quality_score"] = None
+                spec["attachment_id"] = att.id
+
+        fallback_message: str | None = None
+        if fallback_reason:
+            fallback_message = (
+                f"No se pudo usar la IA ({fallback_reason}). Este guion es de ejemplo."
+            )
+            emit_event(
+                job_id,
+                "ai.fallback",
+                {
+                    "capability": "text",
+                    "reason": fallback_reason,
+                    "message": fallback_message,
+                },
+            )
 
         created_slides: list[tuple[str, int, str, dict[str, Any]]] = []
         with db_write_lock:
             with SessionLocal() as session:
                 proj = session.execute(select(Project).where(Project.id == project_id)).scalar_one()
                 proj.caption = caption
+                if fallback_message:
+                    meta = dict(preset)
+                    meta["aiFallbackMessage"] = fallback_message
+                    proj.style_json = json.dumps(meta, ensure_ascii=False)
                 for old in (
                     session.execute(select(Slide).where(Slide.project_id == project_id))
                     .scalars()
@@ -384,16 +225,35 @@ def generate_project_carousel(project_id: str) -> None:
                 session.flush()
 
                 for idx, spec in enumerate(planned_specs):
+                    variants = spec.pop("cover_variants", []) if isinstance(spec, dict) else []
                     slide = Slide(
                         project_id=project_id,
                         position=idx,
                         role=spec["role"],
                         label=spec["label"],
                         content_json=json.dumps(spec, ensure_ascii=False),
+                        variants_json=json.dumps(variants, ensure_ascii=False),
                         version_num=1,
                     )
                     session.add(slide)
                     session.flush()
+                    media_aid = spec.get("media_asset_id")
+                    if media_aid:
+                        start_s = 0.0
+                        sc_id = spec.get("media_scene_id")
+                        if sc_id is not None:
+                            sc_row = session.execute(
+                                select(Scene.start_s).where(Scene.id == int(sc_id))
+                            ).scalar_one_or_none()
+                            if sc_row is not None:
+                                start_s = float(sc_row)
+                        session.add(
+                            SlideAsset(
+                                slide_id=slide.id,
+                                asset_id=str(media_aid),
+                                start_s=start_s,
+                            )
+                        )
                     created_slides.append((slide.id, idx, spec["label"], spec))
 
                 job = session.execute(select(Job).where(Job.id == job_id)).scalar_one()
@@ -403,7 +263,7 @@ def generate_project_carousel(project_id: str) -> None:
                 session.commit()
 
         total = len(created_slides)
-        for slide_id, idx, label, _spec in created_slides:
+        for slide_id, idx, label, spec in created_slides:
             emit_event(
                 job_id,
                 "carousel.slide.planned",
@@ -411,7 +271,7 @@ def generate_project_carousel(project_id: str) -> None:
                     "slideId": slide_id,
                     "position": idx,
                     "label": label,
-                    "role": _spec["role"],
+                    "role": spec["role"],
                     "total": total,
                 },
             )
@@ -493,6 +353,12 @@ def generate_project_carousel(project_id: str) -> None:
                 proj = session.execute(select(Project).where(Project.id == project_id)).scalar_one_or_none()
                 if proj:
                     proj.status = "error"
+                    try:
+                        meta = json.loads(proj.style_json or "{}")
+                    except json.JSONDecodeError:
+                        meta = {}
+                    meta["errorMessage"] = message
+                    proj.style_json = json.dumps(meta, ensure_ascii=False)
                 job = session.execute(select(Job).where(Job.id == job_id)).scalar_one_or_none()
                 if job:
                     job.status = "error"
@@ -501,96 +367,12 @@ def generate_project_carousel(project_id: str) -> None:
         emit_event(job_id, "job.done", {"status": "error", "error": message})
 
 
-def apply_slide_instruction(content: dict[str, Any], instruction: str) -> dict[str, Any]:
-    """Devuelve SOLO un parche JSON para la diapositiva. Nunca regenera imágenes."""
-    patch = dict(content)
-
-    # Primero intentar el proveedor de texto configurado (si existe y responde)
-    safe_current = {
-        k: v
-        for k, v in content.items()
-        if k in ("headline", "body", "bg_color", "accent_color", "highlight_color", "text_color", "layout", "show_stickers", "show_tape")
-    }
-    ai_patch, _ai_src = call_structured_json(
-        "text",
-        system=(
-            "Aplica la instrucción del usuario a la diapositiva devolviendo SOLO los campos "
-            "que cambien (null para los que no cambien). Usa colores hexadecimales #RRGGBB y "
-            "layout 'centered' o 'collage'. No inventes rutas ni imágenes."
-        ),
-        user=f"Estado actual JSON: {json.dumps(safe_current, ensure_ascii=False)}\nInstrucción: {instruction}",
-        schema=SlidePatchSchema,
-        timeout=10.0,
-    )
-    if ai_patch is not None:
-        changes = ai_patch.model_dump(exclude_none=True)
-        for key, val in changes.items():
-            if key in ("bg_color", "accent_color", "highlight_color", "text_color"):
-                if isinstance(val, str) and re.match(r"^#[0-9a-fA-F]{6}$", val):
-                    patch[key] = val.lower()
-            elif key == "layout":
-                if val in ("centered", "collage"):
-                    patch[key] = val
-            else:
-                patch[key] = val
-        if changes:
-            return patch
-
-    text_low = instruction.strip().lower()
-
-    if "rosa" in text_low and ("suave" in text_low or "claro" in text_low or "pastel" in text_low):
-        patch["bg_color"] = "#fae1f6"
-        patch["text_color"] = "#2b2723"
-    elif "rosa" in text_low and ("fuerte" in text_low or "intenso" in text_low):
-        patch["bg_color"] = "#e793cc"
-        patch["text_color"] = "#2b2723"
-    elif "rosa" in text_low:
-        patch["bg_color"] = "#f2c1ea"
-        patch["text_color"] = "#2b2723"
-    elif "lima" in text_low:
-        patch["bg_color"] = "#eef0a8" if "suave" in text_low else "#dfe600"
-        patch["text_color"] = "#2b2723"
-    elif "lavanda" in text_low or "morado" in text_low or "lila" in text_low:
-        patch["bg_color"] = "#d8cef0" if "suave" in text_low else "#ad99d5"
-        patch["text_color"] = "#2b2723"
-    elif "crema" in text_low or "blanco" in text_low or "beige" in text_low:
-        patch["bg_color"] = "#f7f2ea"
-        patch["text_color"] = "#2b2723"
-    elif "oscuro" in text_low and "fondo" in text_low:
-        patch["bg_color"] = "#2b2723"
-        patch["text_color"] = "#f7f2ea"
-
-    if "texto oscuro" in text_low or "letra oscura" in text_low:
-        patch["text_color"] = "#2b2723"
-    elif "texto claro" in text_low or "texto blanco" in text_low:
-        patch["text_color"] = "#f7f2ea"
-
-    if "centrado" in text_low or "centra" in text_low:
-        patch["layout"] = "centered"
-    elif "izquierda" in text_low:
-        patch["layout"] = "collage"
-
-    if "sin sticker" in text_low or "quita sticker" in text_low or "sin pegatina" in text_low:
-        patch["show_stickers"] = False
-    elif "con sticker" in text_low or "añade sticker" in text_low or "pon sticker" in text_low:
-        patch["show_stickers"] = True
-
-    if "sin cinta" in text_low:
-        patch["show_tape"] = False
-    elif "con cinta" in text_low:
-        patch["show_tape"] = True
-
-    title_match = re.search(r"(?:t[ií]tulo|titular)\s*(?:a|:)\s*(.+)$", instruction, flags=re.IGNORECASE)
-    if title_match:
-        patch["headline"] = title_match.group(1).strip().strip('"“”')
-
-    return patch
-
-
 def rerender_single_slide(
     slide_id: str,
     new_content: dict[str, Any],
     instruction: str,
+    *,
+    new_label: str | None = None,
 ) -> tuple[Slide, str]:
     with SessionLocal() as session:
         slide = session.execute(
@@ -626,6 +408,8 @@ def rerender_single_slide(
         with SessionLocal() as session:
             s = session.execute(select(Slide).where(Slide.id == slide_id)).scalar_one()
             s.content_json = json.dumps(new_content, ensure_ascii=False)
+            if new_label is not None:
+                s.label = new_label
             s.render_path = str(out_path)
             s.version_num = next_version
             s.updated_at = utcnow()
@@ -641,3 +425,20 @@ def rerender_single_slide(
             session.commit()
             session.refresh(s)
             return s, f"/media/renders/{out_path.name}"
+
+
+__all__ = [
+    "DEFAULT_BRAND_KITS",
+    "STYLE_PRESETS",
+    "SlidePatchSchema",
+    "_plan_slides",
+    "_render_slide_png",
+    "analyze_carousel_warnings",
+    "apply_slide_instruction",
+    "apply_slide_instruction_with_meta",
+    "generate_project_carousel",
+    "render_html_to_png",
+    "rerender_single_slide",
+    "run_carousel_checks",
+    "seed_default_brand_kits",
+]

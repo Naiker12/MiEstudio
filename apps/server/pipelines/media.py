@@ -235,3 +235,70 @@ def compute_phash(image_path: Path) -> str:
     """Calcula la huella perceptual (pHash) para detección de duplicados."""
     with Image.open(image_path) as img:
         return str(imagehash.phash(img))
+
+
+def score_frame_quality(image_path: Path) -> float:
+    """Evalúa nitidez, exposición y contraste de un fotograma (0 a 100).
+
+    Usa OpenCV (Laplaciano para nitidez + luminancia/desviación típica).
+    Degrada suavemente a Pillow si un archivo no puede leerse con cv2.
+    """
+    if not image_path.is_file():
+        return 0.0
+    try:
+        import cv2
+        import numpy as np
+
+        raw = np.fromfile(str(image_path), dtype=np.uint8)
+        gray = cv2.imdecode(raw, cv2.IMREAD_GRAYSCALE)
+        if gray is None or gray.size == 0:
+            return 0.0
+
+        # Nitidez: varianza del Laplaciano normalizada suavemente (0..55 pts)
+        lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+        sharpness_pts = min(55.0, (lap_var / 220.0) * 55.0)
+
+        # Exposición: penaliza fotogramas muy oscuros o quemados (0..25 pts)
+        mean_luma = float(gray.mean())
+        if 75.0 <= mean_luma <= 185.0:
+            exposure_pts = 25.0
+        elif mean_luma < 75.0:
+            exposure_pts = max(0.0, (mean_luma / 75.0) * 25.0)
+        else:
+            exposure_pts = max(0.0, ((255.0 - mean_luma) / 70.0) * 25.0)
+
+        # Contraste: desviación típica saludable (0..20 pts)
+        std_luma = float(gray.std())
+        contrast_pts = min(20.0, (std_luma / 62.0) * 20.0)
+
+        return round(min(100.0, max(0.0, sharpness_pts + exposure_pts + contrast_pts)), 1)
+    except Exception:
+        try:
+            with Image.open(image_path) as img:
+                gray_img = img.convert("L")
+                hist = gray_img.histogram()
+                total = max(1, sum(hist))
+                mean = sum(i * c for i, c in enumerate(hist)) / total
+                var = sum(((i - mean) ** 2) * c for i, c in enumerate(hist)) / total
+                std = var**0.5
+                exp = 25.0 if 75 <= mean <= 185 else max(0.0, 25.0 - abs(mean - 130.0) * 0.25)
+                con = min(25.0, (std / 60.0) * 25.0)
+                return round(min(100.0, max(0.0, exp + con + 25.0)), 1)
+        except Exception:
+            return 0.0
+
+
+def pick_best_frame(frame_paths: list[Path]) -> tuple[Path | None, float, dict[str, float]]:
+    """Devuelve (mejor_frame, puntaje, mapa_nombre_a_puntaje) entre varios candidatos."""
+    if not frame_paths:
+        return None, 0.0, {}
+    scores: dict[str, float] = {}
+    best_path: Path | None = None
+    best_score = -1.0
+    for fpath in frame_paths:
+        score = score_frame_quality(fpath)
+        scores[fpath.name] = score
+        if score > best_score:
+            best_score = score
+            best_path = fpath
+    return best_path, max(0.0, best_score), scores

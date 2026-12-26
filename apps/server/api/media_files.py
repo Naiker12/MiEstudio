@@ -9,7 +9,17 @@ from config import get_settings
 
 router = APIRouter(prefix="/media", tags=["media"])
 
-ALLOWED_BUCKETS = {"thumbs", "proxies", "originals", "renders"}
+ALLOWED_BUCKETS = {
+    "thumbs",
+    "proxies",
+    "originals",
+    "renders",
+    "brands",
+    "attachments",
+    "generated",
+    "templates",
+    "clips",
+}
 
 
 @router.get("/{bucket}/{filename}")

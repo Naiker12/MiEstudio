@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { motion } from "motion/react";
-import { Check, Clapperboard, Heart, Pause, Play } from "lucide-react";
+import { Check, Clapperboard, Heart, Pause, Play, Trash2 } from "lucide-react";
 
 import { formatDuration, mediaUrl, type AssetItem } from "@/lib/api";
 import { item as itemVariant } from "@/components/motion/presets";
@@ -13,11 +13,13 @@ export function VideoCard({
   selected,
   onToggleSelect,
   onToggleFavorite,
+  onRequestDelete,
 }: {
   clip: AssetItem;
   selected: boolean;
   onToggleSelect: (id: string) => void;
   onToggleFavorite: (clip: AssetItem) => void;
+  onRequestDelete?: (clip: AssetItem) => void;
 }) {
   const [hovered, setHovered] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -144,23 +146,44 @@ export function VideoCard({
           <Check className={`size-4 ${selected ? "opacity-100" : "opacity-75"}`} strokeWidth={2.5} />
         </button>
 
-        {/* Botón de favorito (B10) */}
-        <button
-          type="button"
-          onClick={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            onToggleFavorite(clip);
-          }}
-          aria-label={clip.isFavorite ? "Quitar de favoritos" : "Marcar como favorito"}
-          className={`absolute right-2.5 top-2.5 grid size-7 place-items-center rounded-lg bg-cream/90 text-ink shadow transition-opacity duration-150 ${
-            clip.isFavorite || hovered ? "opacity-100" : "opacity-0"
-          }`}
-        >
-          <Heart
-            className={`size-4 ${clip.isFavorite ? "fill-pink-strong text-pink-strong" : ""}`}
-          />
-        </button>
+        {/* Acciones rápidas arriba a la derecha: Favorito + Eliminar */}
+        <div className="absolute right-2.5 top-2.5 flex items-center gap-1.5">
+          {onRequestDelete && (
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onRequestDelete(clip);
+              }}
+              aria-label={`Eliminar ${clip.title}`}
+              title="Eliminar clip"
+              className={`grid size-7 place-items-center rounded-lg bg-cream/92 text-ink shadow transition-all duration-150 hover:bg-pink hover:text-ink focus:opacity-100 ${
+                hovered ? "opacity-100" : "opacity-0"
+              }`}
+            >
+              <Trash2 className="size-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onToggleFavorite(clip);
+            }}
+            aria-label={clip.isFavorite ? "Quitar de favoritos" : "Marcar como favorito"}
+            className={`grid size-7 place-items-center rounded-lg bg-cream/92 text-ink shadow transition-opacity duration-150 focus:opacity-100 ${
+              clip.isFavorite || hovered ? "opacity-100" : "opacity-0"
+            }`}
+          >
+            <Heart
+              className={`size-4 ${clip.isFavorite ? "fill-pink-strong text-pink-strong" : ""}`}
+            />
+          </button>
+        </div>
       </div>
 
       <Link

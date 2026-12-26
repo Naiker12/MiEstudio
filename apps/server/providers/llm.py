@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import os
 import re
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any, TypeVar
@@ -12,6 +14,8 @@ from pydantic import BaseModel
 
 from config import load_providers_config
 from providers.catalog import PROVIDER_BY_ID
+
+logger = logging.getLogger("miestudio.ai")
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -196,6 +200,81 @@ def candidate_providers_for(capability: str, *, allow_frames: bool = False) -> l
     return out
 
 
+def _redact_secret(text: str, provider_id: str) -> str:
+    spec = PROVIDER_BY_ID.get(provider_id)
+    if spec and spec.env_key:
+        secret = os.getenv(spec.env_key)
+        if secret:
+            text = text.replace(secret, "***")
+    return text
+
+
+def _friendly_ai_error(exc: Exception, provider_id: str) -> str:
+    spec = PROVIDER_BY_ID.get(provider_id)
+    label = spec.name if spec else provider_id
+    if isinstance(exc, urllib.error.HTTPError):
+        if exc.code in (401, 403):
+            return f"{label} rechazó la clave API."
+        if exc.code == 404:
+            return f"No se encontró el modelo o dirección de {label}."
+        if exc.code == 429:
+            return f"{label} alcanzó el límite de peticiones."
+        return f"{label} respondió con error ({exc.code})."
+    if isinstance(exc, (TimeoutError, urllib.error.URLError)):
+        return f"No se pudo conectar con {label}."
+    msg = str(exc)
+    if "no configurado" in msg.lower():
+        return f"{label} no tiene clave configurada."
+    return f"La respuesta de {label} no tuvo el formato esperado."
+
+
+def call_structured_json_with_meta(
+    capability: str,
+    system: str,
+    user: str,
+    schema: type[T],
+    *,
+    frames: list[Path] | None = None,
+    timeout: float = 20.0,
+) -> tuple[T | None, str | None, str | None]:
+    """Intenta primary -> fallback devolviendo (objeto, 'provider/model', motivo_error)."""
+    has_frames = bool(frames)
+    candidates = candidate_providers_for(capability, allow_frames=has_frames)
+    if not candidates:
+        raw_candidates = candidate_providers_for(capability, allow_frames=False)
+        if has_frames and raw_candidates:
+            return None, None, "El envío de fotogramas a la nube está desactivado por privacidad."
+        return None, None, None
+
+    schema_hint = json.dumps(schema.model_json_schema(), ensure_ascii=False)
+    full_system = (
+        f"{system}\n"
+        "Responde ÚNICAMENTE con un objeto JSON válido que cumpla este esquema:\n"
+        f"{schema_hint}"
+    )
+
+    reasons: list[str] = []
+    for pid, mid in candidates:
+        try:
+            raw = _call_single_provider(pid, mid, full_system, user, frames=frames, timeout=timeout)
+            cleaned = _extract_json_block(raw)
+            parsed = schema.model_validate_json(cleaned)
+            return parsed, f"{pid}/{mid}", None
+        except Exception as exc:  # noqa: BLE001
+            safe_detail = _redact_secret(str(exc), pid)[:200]
+            logger.warning(
+                "Fallo al llamar IA (%s %s/%s): %s",
+                capability,
+                pid,
+                mid,
+                safe_detail,
+            )
+            reasons.append(_friendly_ai_error(exc, pid))
+
+    combined = reasons[-1] if reasons else "No se obtuvo respuesta de la IA."
+    return None, None, combined
+
+
 def call_structured_json(
     capability: str,
     system: str,
@@ -206,24 +285,12 @@ def call_structured_json(
     timeout: float = 20.0,
 ) -> tuple[T | None, str | None]:
     """Intenta primary -> fallback devolviendo (objeto Pydantic, 'provider/model') o (None, None)."""
-    has_frames = bool(frames)
-    candidates = candidate_providers_for(capability, allow_frames=has_frames)
-    if not candidates:
-        return None, None
-
-    schema_hint = json.dumps(schema.model_json_schema(), ensure_ascii=False)
-    full_system = (
-        f"{system}\n"
-        "Responde ÚNICAMENTE con un objeto JSON válido que cumpla este esquema:\n"
-        f"{schema_hint}"
+    parsed, source, _err = call_structured_json_with_meta(
+        capability,
+        system,
+        user,
+        schema,
+        frames=frames,
+        timeout=timeout,
     )
-
-    for pid, mid in candidates:
-        try:
-            raw = _call_single_provider(pid, mid, full_system, user, frames=frames, timeout=timeout)
-            cleaned = _extract_json_block(raw)
-            parsed = schema.model_validate_json(cleaned)
-            return parsed, f"{pid}/{mid}"
-        except Exception:
-            continue
-    return None, None
+    return parsed, source

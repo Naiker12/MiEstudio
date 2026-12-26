@@ -14,20 +14,38 @@ import {
 } from "lucide-react";
 
 import {
+  emptyTrash,
   fetchDuplicates,
+  fetchTrash,
   formatBytes,
   formatDuration,
   keepAllDuplicates,
   mediaUrl,
+  purgeAssets,
   resolveDuplicateGroup,
+  restoreProject,
   restoreTrashedAsset,
   undoDuplicateGroup,
   type DuplicateGroupInfo,
 } from "@/lib/api";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  DeleteClipDialog,
+  type DeleteClipTarget,
+} from "@/components/ui/delete-clip-dialog";
 
 export function DuplicatesView() {
   const queryClient = useQueryClient();
   const [pulseTrash, setPulseTrash] = useState(false);
+  const [confirmEmptyOpen, setConfirmEmptyOpen] = useState(false);
+  const [permanentTarget, setPermanentTarget] = useState<DeleteClipTarget | null>(null);
   const [resolvedBanner, setResolvedBanner] = useState<{
     groupId: string;
     label: string;
@@ -39,11 +57,53 @@ export function DuplicatesView() {
     queryFn: fetchDuplicates,
   });
 
+  const { data: trashData } = useQuery({
+    queryKey: ["trash"],
+    queryFn: fetchTrash,
+  });
+
   const invalidateAll = () => {
     void queryClient.invalidateQueries({ queryKey: ["duplicates"] });
+    void queryClient.invalidateQueries({ queryKey: ["trash"] });
     void queryClient.invalidateQueries({ queryKey: ["assets"] });
+    void queryClient.invalidateQueries({ queryKey: ["projects"] });
     void queryClient.invalidateQueries({ queryKey: ["collections"] });
   };
+
+  const restoreProjectMutation = useMutation({
+    mutationFn: (projectId: string) => restoreProject(projectId),
+    onSuccess: (res) => {
+      invalidateAll();
+      toast.success(res.message ?? "Carrusel restaurado.");
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : "No se pudo restaurar el carrusel.");
+    },
+  });
+
+  const emptyTrashMutation = useMutation({
+    mutationFn: emptyTrash,
+    onSuccess: (res) => {
+      setConfirmEmptyOpen(false);
+      invalidateAll();
+      toast.success(res.message ?? "Papelera vaciada definitivamente.");
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : "No se pudo vaciar la papelera.");
+    },
+  });
+
+  const purgeOneMutation = useMutation({
+    mutationFn: (assetId: string) => purgeAssets([assetId]),
+    onSuccess: (res) => {
+      setPermanentTarget(null);
+      invalidateAll();
+      toast.success(res.message ?? "Clip eliminado definitivamente.");
+    },
+    onError: (err) => {
+      toast.error(err instanceof Error ? err.message : "No se pudo eliminar el clip.");
+    },
+  });
 
   const restoreMutation = useMutation({
     mutationFn: (assetId: string) => restoreTrashedAsset(assetId),
@@ -57,7 +117,8 @@ export function DuplicatesView() {
   });
 
   const groups = data?.groups ?? [];
-  const trashed = data?.trashedItems ?? [];
+  const trashed = trashData?.assets ?? data?.trashedItems ?? [];
+  const trashedProjects = trashData?.projects ?? [];
   const totalReclaimable = data?.totalReclaimableBytes ?? 0;
 
   return (
@@ -149,48 +210,163 @@ export function DuplicatesView() {
         </div>
       )}
 
-      {/* Papelera segura propia */}
-      {trashed.length > 0 && (
-        <section className="space-y-3 rounded-panel border border-border bg-card p-6">
-          <div className="flex items-center justify-between">
+      {/* Papelera segura propia (videos y carruseles) */}
+      {(trashed.length > 0 || trashedProjects.length > 0) && (
+        <section className="space-y-4 rounded-panel border border-border bg-card p-6">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-lg font-bold text-ink">Papelera segura ({trashed.length})</h2>
+              <h2 className="text-lg font-bold text-ink">
+                Papelera ({trashed.length + trashedProjects.length})
+              </h2>
               <p className="text-xs text-muted">
-                Los archivos descartados siguen en disco hasta que decidas borrarlos manualmente.
+                Restaura lo que necesites o vacía la papelera para liberar espacio de forma definitiva.
               </p>
             </div>
+            <button
+              type="button"
+              disabled={emptyTrashMutation.isPending}
+              onClick={() => setConfirmEmptyOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full bg-ink px-4 py-2 text-xs font-medium text-cream hover:opacity-90 disabled:opacity-50"
+            >
+              <Trash2 className="size-3.5" />
+              {emptyTrashMutation.isPending ? "Vaciando…" : "Vaciar papelera"}
+            </button>
           </div>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {trashed.map((item) => (
-              <div
-                key={item.id}
-                className="flex items-center gap-3 rounded-2xl border border-border bg-cream p-2.5"
-              >
-                <div className="h-14 w-12 shrink-0 overflow-hidden rounded-lg bg-surface">
-                  {item.thumbUrl && (
-                    <img
-                      src={mediaUrl(item.thumbUrl) ?? undefined}
-                      alt=""
-                      className="h-full w-full object-cover opacity-70"
-                    />
-                  )}
+          {trashed.length > 0 && (
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {trashed.map((item) => (
+                <div
+                  key={item.id}
+                  className="flex items-center gap-3 rounded-2xl border border-border bg-cream p-2.5"
+                >
+                  <div className="h-14 w-12 shrink-0 overflow-hidden rounded-lg bg-surface">
+                    {item.thumbUrl && (
+                      <img
+                        src={mediaUrl(item.thumbUrl) ?? undefined}
+                        alt=""
+                        className="h-full w-full object-cover opacity-70"
+                      />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-xs font-semibold text-ink">{item.title}</p>
+                    <p className="text-[11px] text-muted">{formatBytes(item.size)}</p>
+                    <div className="mt-1 flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => restoreMutation.mutate(item.id)}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-ink hover:underline"
+                      >
+                        <RotateCcw className="size-3" /> Restaurar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPermanentTarget({
+                            id: item.id,
+                            title: item.title,
+                            size: item.size,
+                            thumbUrl: item.thumbUrl,
+                          })
+                        }
+                        aria-label={`Eliminar definitivamente ${item.title}`}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-ink/70 hover:text-ink hover:underline"
+                      >
+                        <Trash2 className="size-3" /> Borrar
+                      </button>
+                    </div>
+                  </div>
                 </div>
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-xs font-semibold text-ink">{item.title}</p>
-                  <p className="text-[11px] text-muted">{formatBytes(item.size)}</p>
-                  <button
-                    type="button"
-                    onClick={() => restoreMutation.mutate(item.id)}
-                    className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-ink hover:underline"
+              ))}
+            </div>
+          )}
+          {trashedProjects.length > 0 && (
+            <div className="space-y-2 border-t border-border pt-3">
+              <p className="text-xs font-semibold text-muted">Carruseles en papelera</p>
+              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                {trashedProjects.map((proj) => (
+                  <div
+                    key={proj.id}
+                    className="flex items-center justify-between gap-2 rounded-2xl border border-border bg-cream px-3.5 py-2.5"
                   >
-                    <RotateCcw className="size-3" /> Restaurar
-                  </button>
-                </div>
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-semibold text-ink">{proj.title}</p>
+                      <p className="text-[11px] text-muted">{proj.slidesCount} diapositivas</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => restoreProjectMutation.mutate(proj.id)}
+                      className="shrink-0 inline-flex items-center gap-1 text-[11px] font-semibold text-ink hover:underline"
+                    >
+                      <RotateCcw className="size-3" /> Restaurar
+                    </button>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
+            </div>
+          )}
         </section>
       )}
+
+      <DeleteClipDialog
+        open={permanentTarget !== null}
+        clips={permanentTarget ? [permanentTarget] : []}
+        mode="permanent"
+        isPending={purgeOneMutation.isPending}
+        onOpenChange={(open) => {
+          if (!open) setPermanentTarget(null);
+        }}
+        onConfirm={() => {
+          if (permanentTarget) purgeOneMutation.mutate(permanentTarget.id);
+        }}
+      />
+
+      <Dialog
+        open={confirmEmptyOpen}
+        onOpenChange={(open) => {
+          if (!emptyTrashMutation.isPending) setConfirmEmptyOpen(open);
+        }}
+      >
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2.5">
+              <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-pink-strong/35 text-ink">
+                <Trash2 className="size-4.5" />
+              </span>
+              ¿Vaciar toda la papelera?
+            </DialogTitle>
+            <DialogDescription>
+              Se eliminarán definitivamente{" "}
+              <strong>{trashed.length}</strong> {trashed.length === 1 ? "clip" : "clips"} y{" "}
+              <strong>{trashedProjects.length}</strong>{" "}
+              {trashedProjects.length === 1 ? "carrusel" : "carruseles"}. Esta acción no se puede deshacer.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <button
+              type="button"
+              disabled={emptyTrashMutation.isPending}
+              onClick={() => setConfirmEmptyOpen(false)}
+              className="rounded-full border border-border bg-card px-5 py-2.5 text-sm font-medium text-ink hover:bg-surface"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              disabled={emptyTrashMutation.isPending}
+              onClick={() => emptyTrashMutation.mutate()}
+              className="inline-flex items-center justify-center gap-2 rounded-full bg-pink-strong px-5 py-2.5 text-sm font-semibold text-ink hover:bg-pink-strong/90 disabled:opacity-55"
+            >
+              {emptyTrashMutation.isPending ? (
+                <Loader2 className="size-4 animate-spin" />
+              ) : (
+                <Trash2 className="size-4" />
+              )}
+              {emptyTrashMutation.isPending ? "Vaciando…" : "Vaciar papelera"}
+            </button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

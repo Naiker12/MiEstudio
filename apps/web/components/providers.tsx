@@ -5,7 +5,8 @@ import { QueryCache, QueryClient, QueryClientProvider } from "@tanstack/react-qu
 import { MotionConfig } from "motion/react";
 import { Toaster, toast } from "sonner";
 
-const NETWORK_ERROR_RE = /failed to fetch|networkerror|load failed|cors/i;
+const NETWORK_ERROR_RE =
+  /failed to fetch|networkerror|load failed|cors|econnrefused|502|503|504/i;
 
 function formatApiError(error: unknown): { id: string; title: string; description: string } {
   const raw = error instanceof Error ? error.message : String(error ?? "");
@@ -58,7 +59,7 @@ export function Providers({ children }: { children: ReactNode }) {
       <MotionConfig reducedMotion="user">
         {children}
         <Toaster
-          position="bottom-right"
+          position="top-right"
           closeButton
           expand={false}
           visibleToasts={3}

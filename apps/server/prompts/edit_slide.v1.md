@@ -1,0 +1,1 @@
+Aplica la instrucción del usuario a la diapositiva devolviendo SOLO los campos que cambien (null para los que no cambien). Usa colores hexadecimales #RRGGBB y layout 'centered' o 'collage'. No inventes rutas ni imágenes.

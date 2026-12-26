@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import html
+import re
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +17,11 @@ def _image_to_data_uri(image_path: Path | None) -> str | None:
 
 
 def _dimensions(fmt: str) -> tuple[int, int]:
-    return (1080, 1080) if fmt == "1:1" else (1080, 1350)
+    if fmt == "1:1":
+        return (1080, 1080)
+    if fmt == "9:16":
+        return (1080, 1920)
+    return (1080, 1350)
 
 
 def _contrast_ink(hex_color: str) -> str:
@@ -52,6 +57,15 @@ def render_slide_html(
     text_color = html.escape(str(content.get("text_color") or _contrast_ink(bg_color)))
     show_stickers = bool(content.get("show_stickers", True))
     show_tape = bool(content.get("show_tape", True))
+    try:
+        focus_x = max(0.0, min(1.0, float(content.get("focus_x", 0.5))))
+    except (TypeError, ValueError):
+        focus_x = 0.5
+    try:
+        focus_y = max(0.0, min(1.0, float(content.get("focus_y", 0.5))))
+    except (TypeError, ValueError):
+        focus_y = 0.5
+    object_pos = f"{focus_x * 100:.1f}% {focus_y * 100:.1f}%"
     safe_brand = html.escape(brand_name)
     safe_handle = html.escape(brand_handle or "@miestudio")
     safe_style = html.escape(style_name)
@@ -60,12 +74,15 @@ def render_slide_html(
     is_cover = role == "cover"
     is_cta = role == "cta"
     is_square = fmt == "1:1"
+    is_story = fmt == "9:16"
     is_editorial = "editorial" in style_name.lower()
     is_pop = "pop" in style_name.lower()
 
     headline_size = 76 if is_cover else (66 if is_cta else 58)
     if is_square:
         headline_size -= 10
+    elif is_story:
+        headline_size += 8
     if len(str(content.get("headline") or "")) > 38:
         headline_size -= 10
 
@@ -74,7 +91,11 @@ def render_slide_html(
 
     photo_block = ""
     if data_uri:
-        photo_height = 510 if (is_cover and not is_square) else (360 if is_square else 430)
+        photo_height = (
+            860
+            if (is_story and is_cover)
+            else (720 if is_story else (510 if (is_cover and not is_square) else (360 if is_square else 430)))
+        )
         tape_html = ""
         if show_tape and not is_editorial:
             tape_html = f"""
@@ -130,6 +151,48 @@ def render_slide_html(
     )
 
     body_html = f'<p class="body">{body}</p>' if body else ""
+    slide_type = str(content.get("slide_type") or "standard").strip().lower()
+    raw_body_text = str(content.get("body") or "").strip()
+
+    if slide_type == "checklist":
+        raw_items = [
+            ln.strip().lstrip("-•*✓✔ ").strip()
+            for ln in re.split(r"[\n;]+", raw_body_text)
+            if ln.strip()
+        ]
+        if not raw_items and raw_body_text:
+            raw_items = [raw_body_text]
+        items_html = "".join(
+            f'<div class="check-row"><span class="check-dot" style="background:{lime_color};">✓</span><span>{html.escape(it)}</span></div>'
+            for it in raw_items[:6]
+        )
+        body_html = f'<div class="checklist-box">{items_html}</div>'
+    elif slide_type == "quote":
+        quote_source = html.escape(raw_body_text) if raw_body_text else safe_brand
+        body_html = f"""
+        <div class="quote-box">
+          <span class="quote-mark" style="color:{accent_color};">“</span>
+          <p class="quote-author">— {quote_source}</p>
+        </div>
+        """
+    elif slide_type in ("comparison", "before_after"):
+        parts = [p.strip() for p in re.split(r"\s*\|\s*|\s+vs\.?\s+|\s*→\s*|\n+", raw_body_text) if p.strip()]
+        left_text = html.escape(parts[0] if parts else "Opción A")
+        right_text = html.escape(parts[1] if len(parts) > 1 else "Opción B")
+        left_label = "Antes" if slide_type == "before_after" else "Opción A"
+        right_label = "Después" if slide_type == "before_after" else "Opción B"
+        body_html = f"""
+        <div class="compare-grid">
+          <div class="compare-card compare-left">
+            <span class="compare-pill">{left_label}</span>
+            <p>{left_text}</p>
+          </div>
+          <div class="compare-card compare-right" style="background:{lime_color};color:#2b2723;">
+            <span class="compare-pill compare-pill-dark">{right_label}</span>
+            <p>{right_text}</p>
+          </div>
+        </div>
+        """
     kicker_html = (
         f'<span class="kicker" style="background:{lime_color};color:#2b2723;">{safe_brand}</span>'
         if is_cover
@@ -154,7 +217,7 @@ def render_slide_html(
       position: relative;
       width: 100%;
       height: 100%;
-      padding: {"68px" if not is_square else "54px"};
+      padding: {"88px 72px" if is_story else ("68px" if not is_square else "54px")};
       display: flex;
       flex-direction: column;
       justify-content: space-between;
@@ -233,6 +296,89 @@ def render_slide_html(
       max-width: 900px;
       {"margin-left:auto;margin-right:auto;" if align == "center" else ""}
     }}
+    .checklist-box {{
+      margin-top: 26px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      text-align: left;
+    }}
+    .check-row {{
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      padding: 16px 20px;
+      border-radius: 20px;
+      background: rgba(251, 248, 243, 0.9);
+      color: #2b2723;
+      font-size: 26px;
+      font-weight: 600;
+      box-shadow: 0 8px 18px rgba(43, 39, 35, 0.08);
+    }}
+    .check-dot {{
+      display: inline-grid;
+      place-items: center;
+      width: 38px;
+      height: 38px;
+      flex-shrink: 0;
+      border-radius: 999px;
+      color: #2b2723;
+      font-size: 22px;
+      font-weight: 800;
+    }}
+    .quote-box {{
+      margin-top: 18px;
+      padding: 20px 28px;
+      border-left: 8px solid rgba(43, 39, 35, 0.2);
+      text-align: left;
+    }}
+    .quote-mark {{
+      display: block;
+      font-size: 96px;
+      line-height: 0.6;
+      font-weight: 800;
+    }}
+    .quote-author {{
+      margin-top: 10px;
+      font-size: 28px;
+      font-weight: 600;
+      opacity: 0.85;
+    }}
+    .compare-grid {{
+      margin-top: 26px;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 20px;
+      text-align: left;
+    }}
+    .compare-card {{
+      padding: 24px;
+      border-radius: 26px;
+      font-size: 26px;
+      line-height: 1.35;
+      font-weight: 600;
+      box-shadow: 0 10px 24px rgba(43, 39, 35, 0.1);
+    }}
+    .compare-left {{
+      background: rgba(251, 248, 243, 0.92);
+      color: #2b2723;
+    }}
+    .compare-pill {{
+      display: inline-block;
+      margin-bottom: 12px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      background: #ebe6e6;
+      color: #2b2723;
+      font-size: 18px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }}
+    .compare-pill-dark {{
+      background: #2b2723;
+      color: #f7f2ea;
+    }}
     .photo-wrap {{
       position: relative;
       z-index: 4;
@@ -248,6 +394,7 @@ def render_slide_html(
       width: 100%;
       height: 100%;
       object-fit: cover;
+      object-position: {object_pos};
       border-radius: 20px;
       display: block;
     }}

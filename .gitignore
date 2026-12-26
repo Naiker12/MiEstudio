@@ -20,6 +20,12 @@ data/proxies/*
 data/thumbs/*
 data/renders/*
 data/backups/*
+data/brands/*
+data/attachments/*
+data/generated/*
+data/templates/*
+data/clips/*
+data/integrations/*
 !data/**/.gitkeep
 
 # Logs / SO

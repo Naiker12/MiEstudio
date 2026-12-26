@@ -48,6 +48,7 @@ def _deterministic_chips(query: str, max_chips: int = 5) -> list[str]:
 from pydantic import BaseModel
 
 from providers.llm import call_structured_json
+from prompts.loader import load_prompt
 
 
 class _ChipsResult(BaseModel):
@@ -62,10 +63,7 @@ def extract_search_chips(query: str, max_chips: int = 5) -> list[str]:
 
     parsed, _source = call_structured_json(
         "text",
-        system=(
-            "Extrae hasta 5 filtros cortos (1-2 palabras cada uno) en español "
-            "a partir de esta búsqueda de clips de video."
-        ),
+        system=load_prompt("extract_search_chips.v1.md"),
         user=cleaned,
         schema=_ChipsResult,
         timeout=3.0,

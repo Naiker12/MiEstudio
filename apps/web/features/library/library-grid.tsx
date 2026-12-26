@@ -29,6 +29,7 @@ import {
   Plus,
   Search,
   Target,
+  Trash2,
   Upload,
 } from "lucide-react";
 
@@ -39,9 +40,16 @@ import {
   fetchCollections,
   mediaUrl,
   patchAsset,
+  purgeAssets,
+  restoreAssets,
+  trashAssets,
   type AssetItem,
   type CollectionSummary,
 } from "@/lib/api";
+import {
+  DeleteClipDialog,
+  type DeleteClipTarget,
+} from "@/components/ui/delete-clip-dialog";
 import { list as listVariant, spring } from "@/components/motion/presets";
 import { VideoCard } from "./video-card";
 
@@ -49,11 +57,16 @@ export function LibraryGrid() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const [selectedTag, setSelectedTag] = useState("Todo");
+  const [orientation, setOrientation] = useState<"vertical" | "horizontal" | "square" | null>(null);
+  const [unusedOnly, setUnusedOnly] = useState(false);
+  const [highQualityOnly, setHighQualityOnly] = useState(false);
   const [searchInput, setSearchInput] = useState("");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
   const [newFolderName, setNewFolderName] = useState("");
   const [addingFolder, setAddingFolder] = useState(false);
+  const [deleteTargets, setDeleteTargets] = useState<DeleteClipTarget[]>([]);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
@@ -67,10 +80,17 @@ export function LibraryGrid() {
     hasNextPage,
     isFetchingNextPage,
   } = useInfiniteQuery({
-    queryKey: ["assets", selectedTag],
+    queryKey: ["assets", selectedTag, orientation, unusedOnly, highQualityOnly],
     initialPageParam: null as string | null,
     queryFn: ({ pageParam }) =>
-      fetchAssets({ cursor: pageParam, limit: 24, tag: selectedTag }),
+      fetchAssets({
+        cursor: pageParam,
+        limit: 24,
+        tag: selectedTag,
+        orientation,
+        unused: unusedOnly,
+        minQuality: highQualityOnly ? 60 : null,
+      }),
     getNextPageParam: (lastPage) => lastPage.nextCursor,
   });
 
@@ -168,6 +188,72 @@ export function LibraryGrid() {
     router.push(`/search?q=${encodeURIComponent(q)}`);
   };
 
+  const invalidateAfterDelete = () => {
+    void queryClient.invalidateQueries({ queryKey: ["assets"] });
+    void queryClient.invalidateQueries({ queryKey: ["duplicates"] });
+    void queryClient.invalidateQueries({ queryKey: ["trash"] });
+    void queryClient.invalidateQueries({ queryKey: ["collections"] });
+    void queryClient.invalidateQueries({ queryKey: ["inicio-assets-count"] });
+  };
+
+  const toDeleteTarget = (clip: AssetItem): DeleteClipTarget => ({
+    id: clip.id,
+    title: clip.title,
+    size: clip.size,
+    thumbUrl: clip.thumbUrl,
+    usedCount: clip.usedCount,
+  });
+
+  const handleConfirmDelete = async ({ permanent }: { permanent: boolean }) => {
+    if (deleteTargets.length === 0) return;
+    const ids = deleteTargets.map((t) => t.id);
+    setIsDeleting(true);
+    try {
+      if (permanent) {
+        const res = await purgeAssets(ids);
+        invalidateAfterDelete();
+        setSelectedIds((prev) => prev.filter((id) => !ids.includes(id)));
+        setDeleteTargets([]);
+        toast.success(
+          res.message ??
+            (ids.length === 1
+              ? "Clip eliminado definitivamente."
+              : `${ids.length} clips eliminados definitivamente.`),
+        );
+      } else {
+        const res = await trashAssets(ids);
+        invalidateAfterDelete();
+        setSelectedIds((prev) => prev.filter((id) => !ids.includes(id)));
+        setDeleteTargets([]);
+        toast.success(
+          res.message ??
+            (ids.length === 1
+              ? "Clip movido a la papelera."
+              : `${ids.length} clips movidos a la papelera.`),
+          {
+            action: {
+              label: "Deshacer",
+              onClick: () => {
+                void restoreAssets(ids)
+                  .then(() => {
+                    invalidateAfterDelete();
+                    toast.success("Clips restaurados en tu biblioteca.");
+                  })
+                  .catch(() => {
+                    toast.error("No se pudieron restaurar los clips.");
+                  });
+              },
+            },
+          },
+        );
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "No se pudo eliminar.");
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
   const draggedClips = allItems.filter((c) => selectedIds.includes(c.id)).slice(0, 4);
 
   return (
@@ -211,25 +297,72 @@ export function LibraryGrid() {
           </div>
         </header>
 
-        {/* Píldoras de filtro */}
-        <div className="flex flex-wrap items-center gap-2">
-          {availableTags.map((tag) => {
-            const active = selectedTag === tag;
-            return (
+        {/* Píldoras de filtro + orientación / sin usar / calidad */}
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            {availableTags.map((tag) => {
+              const active = selectedTag === tag;
+              return (
+                <button
+                  key={tag}
+                  type="button"
+                  onClick={() => setSelectedTag(tag)}
+                  className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
+                    active
+                      ? "bg-ink text-cream"
+                      : "border border-border bg-card text-ink/80 hover:bg-surface"
+                  }`}
+                >
+                  {tag}
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {(
+              [
+                { value: null, label: "Cualquier formato" },
+                { value: "vertical", label: "Vertical" },
+                { value: "horizontal", label: "Horizontal" },
+                { value: "square", label: "Cuadrado" },
+              ] as const
+            ).map((opt) => (
               <button
-                key={tag}
+                key={opt.label}
                 type="button"
-                onClick={() => setSelectedTag(tag)}
-                className={`rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
-                  active
-                    ? "bg-ink text-cream"
-                    : "border border-border bg-card text-ink/80 hover:bg-surface"
+                onClick={() => setOrientation(opt.value)}
+                className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                  orientation === opt.value
+                    ? "bg-lime font-semibold text-ink"
+                    : "border border-border bg-cream text-ink/75 hover:bg-surface"
                 }`}
               >
-                {tag}
+                {opt.label}
               </button>
-            );
-          })}
+            ))}
+            <button
+              type="button"
+              onClick={() => setUnusedOnly((v) => !v)}
+              className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                unusedOnly
+                  ? "bg-pink font-semibold text-ink"
+                  : "border border-border bg-cream text-ink/75 hover:bg-surface"
+              }`}
+            >
+              Sin usar
+            </button>
+            <button
+              type="button"
+              onClick={() => setHighQualityOnly((v) => !v)}
+              className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                highQualityOnly
+                  ? "bg-lime font-semibold text-ink"
+                  : "border border-border bg-cream text-ink/75 hover:bg-surface"
+              }`}
+            >
+              Buena toma (≥60)
+            </button>
+          </div>
         </div>
 
         {isLoading ? (
@@ -278,6 +411,7 @@ export function LibraryGrid() {
                     selected={selectedIds.includes(clip.id)}
                     onToggleSelect={toggleSelect}
                     onToggleFavorite={(target) => favMutation.mutate(target)}
+                    onRequestDelete={(target) => setDeleteTargets([toDeleteTarget(target)])}
                   />
                 </DraggableCardWrapper>
               ))}
@@ -388,6 +522,20 @@ export function LibraryGrid() {
                   Carpeta
                 </button>
               )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  const chosen = allItems.filter((c) => selectedIds.includes(c.id));
+                  if (chosen.length > 0) {
+                    setDeleteTargets(chosen.map(toDeleteTarget));
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-full border border-pink-strong/60 bg-pink/55 px-4 py-2 text-xs font-semibold text-ink hover:bg-pink/80"
+              >
+                <Trash2 className="size-3.5" />
+                Eliminar ({selectedIds.length})
+              </button>
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
@@ -402,6 +550,16 @@ export function LibraryGrid() {
           </motion.div>
         )}
       </AnimatePresence>
+      <DeleteClipDialog
+        open={deleteTargets.length > 0}
+        clips={deleteTargets}
+        mode="trash"
+        isPending={isDeleting}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTargets([]);
+        }}
+        onConfirm={(opts) => void handleConfirmDelete(opts)}
+      />
     </DndContext>
   );
 }
@@ -451,7 +609,7 @@ function DroppableFolderPill({
       <div className="pointer-events-none absolute -top-2 flex items-center justify-center gap-1">
         {folder.previewUrls.slice(0, 3).map((url, idx) => (
           <img
-            key={url}
+            key={`${url}-${idx}`}
             src={mediaUrl(url) ?? undefined}
             alt=""
             className="h-7 w-7 rounded-md border border-cream object-cover shadow-sm"

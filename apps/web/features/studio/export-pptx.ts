@@ -46,8 +46,9 @@ export async function exportProjectToEditablePptx(
   const pptx = new PptxGenJS();
 
   const isSquare = project.format === "1:1";
-  const W = 8.0;
-  const H = isSquare ? 8.0 : 10.0;
+  const isStory = project.format === "9:16";
+  const W = isStory ? 6.75 : 8.0;
+  const H = isStory ? 12.0 : isSquare ? 8.0 : 10.0;
   pptx.defineLayout({ name: "MIESTUDIO", width: W, height: H });
   pptx.layout = "MIESTUDIO";
   pptx.author = "MiEstudio";
@@ -173,8 +174,8 @@ export async function exportProjectToEditablePptx(
     }
 
     // Marco + imagen separada (editable en Canva)
-    const imgY = isSquare ? 3.9 : 4.5;
-    const imgH = isSquare ? 2.95 : 4.2;
+    const imgY = isSquare ? 3.9 : isStory ? 5.15 : 4.5;
+    const imgH = isSquare ? 2.95 : isStory ? 5.6 : 4.2;
     slide.addShape(pptx.ShapeType.roundRect, {
       x: 0.62,
       y: imgY,

@@ -74,12 +74,54 @@ def init_database(target_engine: Engine | None = None) -> None:
     Base.metadata.create_all(bind=db_engine)
     # Migración ligera compatible con SQLite para columnas nuevas en bases existentes
     with db_engine.begin() as conn:
-        cols = {
+        asset_cols = {
             row[1]
             for row in conn.execute(text("PRAGMA table_info(assets)")).fetchall()
         }
-        if "trashed_at" not in cols:
+        if "trashed_at" not in asset_cols:
             conn.execute(text("ALTER TABLE assets ADD COLUMN trashed_at DATETIME"))
+
+        scene_cols = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(scenes)")).fetchall()
+        }
+        if "quality_score" not in scene_cols:
+            conn.execute(text("ALTER TABLE scenes ADD COLUMN quality_score REAL"))
+        if "best_frame" not in scene_cols:
+            conn.execute(text("ALTER TABLE scenes ADD COLUMN best_frame TEXT"))
+        if "focus_x" not in scene_cols:
+            conn.execute(text("ALTER TABLE scenes ADD COLUMN focus_x REAL DEFAULT 0.5"))
+        if "focus_y" not in scene_cols:
+            conn.execute(text("ALTER TABLE scenes ADD COLUMN focus_y REAL DEFAULT 0.5"))
+
+        slide_cols = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(slides)")).fetchall()
+        }
+        if "variants_json" not in slide_cols:
+            conn.execute(text("ALTER TABLE slides ADD COLUMN variants_json TEXT DEFAULT '[]'"))
+
+        project_cols = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(projects)")).fetchall()
+        }
+        if "source_id" not in project_cols:
+            conn.execute(text("ALTER TABLE projects ADD COLUMN source_id VARCHAR(64)"))
+        if "published_at" not in project_cols:
+            conn.execute(text("ALTER TABLE projects ADD COLUMN published_at DATETIME"))
+        if "trashed_at" not in project_cols:
+            conn.execute(text("ALTER TABLE projects ADD COLUMN trashed_at DATETIME"))
+        if "template_id" not in project_cols:
+            conn.execute(text("ALTER TABLE projects ADD COLUMN template_id VARCHAR(64)"))
+        if "scheduled_at" not in project_cols:
+            conn.execute(text("ALTER TABLE projects ADD COLUMN scheduled_at DATETIME"))
+
+        brand_cols = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(brand_kits)")).fetchall()
+        }
+        if "forbidden_phrases" not in brand_cols:
+            conn.execute(text("ALTER TABLE brand_kits ADD COLUMN forbidden_phrases TEXT DEFAULT ''"))
     init_virtual_tables(db_engine)
 
 

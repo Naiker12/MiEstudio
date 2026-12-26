@@ -45,7 +45,10 @@ def test_export_pdf_and_caption_update(tmp_path: Path, monkeypatch: pytest.Monke
             time.sleep(0.5)
 
         assert project is not None and project["status"] == "ready"
-        assert len(project["checks"]) == 3
+        check_keys = {c["key"] for c in project["checks"]}
+        assert {"margins", "contrast", "spelling", "consistency", "brand"} <= check_keys
+        assert all(c["ok"] for c in project["checks"])
+        assert project["warnings"] == []
 
         # Editar texto de publicación
         patch = client.patch(

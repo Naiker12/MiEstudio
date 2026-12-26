@@ -5,9 +5,11 @@ import { usePathname } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { motion } from "motion/react";
 import {
+  CalendarDays,
   Clapperboard,
   Cloud,
   Copy,
+  Film,
   Folder,
   Home,
   Search,
@@ -19,7 +21,7 @@ import {
 } from "lucide-react";
 
 import { cn } from "@/lib/utils";
-import { fetchDuplicates } from "@/lib/api";
+import { fetchBrandKits, fetchDuplicates, mediaUrl } from "@/lib/api";
 import { spring } from "@/components/motion/presets";
 import { BrandLogo } from "./brand-logo";
 
@@ -31,6 +33,8 @@ const NAV_ITEMS = [
   { href: "/collections", label: "Colecciones", icon: Folder },
   { href: "/duplicates", label: "Duplicados", icon: Copy },
   { href: "/studio", label: "Estudio", icon: WandSparkles },
+  { href: "/broll", label: "B-roll", icon: Film },
+  { href: "/calendar", label: "Calendario", icon: CalendarDays },
 ] as const;
 
 const PREVIEW_BRANDS = [
@@ -54,7 +58,14 @@ export function Sidebar({
     staleTime: 30_000,
     retry: false,
   });
+  const { data: brandsData } = useQuery({
+    queryKey: ["brand-kits"],
+    queryFn: fetchBrandKits,
+    staleTime: 60_000,
+    retry: false,
+  });
   const dupCount = dupState?.openCount ?? 0;
+  const brandItems = brandsData?.items ?? [];
 
   const isActive = (href: string) =>
     pathname === href || pathname.startsWith(`${href}/`);
@@ -130,22 +141,60 @@ export function Sidebar({
         })}
 
         <div className="mt-7 px-3">
-          <p className="mb-2 text-[11px] font-semibold tracking-wider text-muted uppercase">
-            Marcas
-          </p>
+          <div className="mb-2 flex items-center justify-between">
+            <p className="text-[11px] font-semibold tracking-wider text-muted uppercase">
+              Marcas
+            </p>
+            <Link
+              href="/brands"
+              onClick={onNavigate}
+              className="text-[11px] font-medium text-muted hover:text-ink hover:underline"
+            >
+              Gestionar
+            </Link>
+          </div>
           <div className="flex flex-col gap-1">
-            {PREVIEW_BRANDS.map(({ id, label, icon: Icon, tint }) => (
-              <div
-                key={id}
-                className="flex items-center gap-2.5 rounded-xl px-2 py-2 text-sm font-medium text-ink/75"
-                title="Kit de marca"
-              >
-                <span className={cn("grid size-6 place-items-center rounded-lg", tint)}>
-                  <Icon className="size-3.5" />
-                </span>
-                <span>{label}</span>
-              </div>
-            ))}
+            {brandItems.length > 0 ? (
+              brandItems.slice(0, 4).map((kit) => (
+                <Link
+                  key={kit.id}
+                  href="/brands"
+                  onClick={onNavigate}
+                  className="flex items-center gap-2.5 rounded-xl px-2 py-2 text-sm font-medium text-ink/75 hover:bg-sidebar-accent hover:text-ink"
+                  title="Editar kit de marca"
+                >
+                  <span
+                    className="grid size-6 shrink-0 place-items-center overflow-hidden rounded-lg text-[10px] font-bold text-ink"
+                    style={{ backgroundColor: kit.primaryColor }}
+                  >
+                    {kit.logoUrl ? (
+                      <img
+                        src={mediaUrl(kit.logoUrl) ?? undefined}
+                        alt=""
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      kit.name.slice(0, 1).toUpperCase()
+                    )}
+                  </span>
+                  <span className="truncate">{kit.name}</span>
+                </Link>
+              ))
+            ) : (
+              PREVIEW_BRANDS.map(({ id, label, icon: Icon, tint }) => (
+                <Link
+                  key={id}
+                  href="/brands"
+                  onClick={onNavigate}
+                  className="flex items-center gap-2.5 rounded-xl px-2 py-2 text-sm font-medium text-ink/75 hover:bg-sidebar-accent hover:text-ink"
+                >
+                  <span className={cn("grid size-6 place-items-center rounded-lg", tint)}>
+                    <Icon className="size-3.5" />
+                  </span>
+                  <span>{label}</span>
+                </Link>
+              ))
+            )}
           </div>
         </div>
       </nav>
