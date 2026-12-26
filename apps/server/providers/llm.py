@@ -269,9 +269,9 @@ def call_structured_json_with_meta(
                 mid,
                 safe_detail,
             )
-            reasons.append(_friendly_ai_error(exc, pid))
+            reasons.append(_friendly_ai_error(exc, pid).rstrip("."))
 
-    combined = reasons[-1] if reasons else "No se obtuvo respuesta de la IA."
+    combined = " · ".join(dict.fromkeys(reasons)) if reasons else "No se obtuvo respuesta de la IA"
     return None, None, combined
 
 

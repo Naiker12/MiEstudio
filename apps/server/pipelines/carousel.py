@@ -195,7 +195,7 @@ def generate_project_carousel(project_id: str) -> None:
         fallback_message: str | None = None
         if fallback_reason:
             fallback_message = (
-                f"No se pudo usar la IA ({fallback_reason}). Este guion es de ejemplo."
+                f"No se pudo usar la IA ({fallback_reason.rstrip('.')}). Este guion es de ejemplo."
             )
             emit_event(
                 job_id,

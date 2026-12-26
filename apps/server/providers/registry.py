@@ -128,7 +128,11 @@ PROVIDERS: tuple[ProviderSpec, ...] = (
             "text": ["gemini-2.5-flash", "gemini-2.5-pro"],
             "vision": ["gemini-2.5-flash", "gemini-2.5-pro"],
             "embed": ["text-embedding-004", "gemini-embedding-001"],
-            "image": ["imagen-3.0-generate-002"],
+            "image": [
+                "gemini-2.5-flash-image",
+                "gemini-3.1-flash-image-preview",
+                "gemini-3-pro-image-preview",
+            ],
         },
     ),
     ProviderSpec(

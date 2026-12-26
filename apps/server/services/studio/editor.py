@@ -65,7 +65,7 @@ def apply_slide_instruction_with_meta(
             return patch, None
 
     warning = (
-        f"No se pudo usar la IA ({ai_error}). Se aplicó un ajuste básico."
+        f"No se pudo usar la IA ({ai_error.rstrip('.')}). Se aplicó un ajuste básico."
         if ai_error
         else None
     )

@@ -1,21 +1,18 @@
-# MiEstudio - Configuracion de proveedores (Etapa 0)
-# Perfiles soportados: local | cloud | hybrid
 profile: hybrid
-
 capabilities:
   text:
-    primary: ollama/qwen3:8b
-    fallback: openai/gpt-4o-mini
+    primary: gemini/gemini-2.5-flash
+    fallback: gemini/gemini-3.1-flash-lite
   vision:
     primary: ollama/qwen3-vl:8b
     fallback: gemini/gemini-2.5-flash
   embed:
     primary: local/google/siglip2-base-patch16-256
+    fallback: gemini/gemini-embedding-001
   transcribe:
     primary: local/faster-whisper-small
   image:
-    primary: comfyui/z-image-turbo
-    fallback: openai/gpt-image-2
-
+    primary: gemini/gemini-2.5-flash-image
+    fallback: comfyui/z-image-turbo
 privacy:
   allow_cloud_for_video_frames: false
