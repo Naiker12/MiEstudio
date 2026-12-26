@@ -1,0 +1,52 @@
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  api:
+    image: python:3.12-slim
+    working_dir: /app/apps/server
+    command: >
+      sh -c "pip install --no-cache-dir uv &&
+             uv sync --frozen || uv sync &&
+             uv run uvicorn main:app --host 0.0.0.0 --port 8000 --reload"
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      MIESTUDIO_DATA_DIR: /data
+      MIESTUDIO_PROVIDERS_CONFIG: /app/config/providers.yaml
+      MIESTUDIO_API_HOST: 0.0.0.0
+      MIESTUDIO_API_PORT: 8000
+    volumes:
+      - ./:/app
+      - miestudio_data:/data
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  web:
+    image: node:24-slim
+    working_dir: /app/apps/web
+    command: sh -c "npm install && npm run dev -- --hostname 0.0.0.0"
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      NEXT_PUBLIC_API_URL: http://127.0.0.1:8000
+    volumes:
+      - ./apps/web:/app/apps/web
+      - /app/apps/web/node_modules
+    depends_on:
+      - api
+
+volumes:
+  redis_data:
+  miestudio_data:

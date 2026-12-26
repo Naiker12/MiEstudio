@@ -1,0 +1,28 @@
+# Dependencias
+node_modules/
+.next/
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Entorno y secretos
+.env
+.env.local
+.env.*.local
+
+# Datos locales (videos, renders, base SQLite)
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/originals/*
+data/proxies/*
+data/thumbs/*
+data/renders/*
+data/backups/*
+!data/**/.gitkeep
+
+# Logs / SO
+*.log
+.DS_Store
+Thumbs.db

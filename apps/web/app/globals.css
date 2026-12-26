@@ -1,0 +1,101 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme {
+  /* Paleta oficial MiEstudio (Sección 10.1) */
+  --color-lime: #dfe600;
+  --color-lime-soft: #eef0a8;
+  --color-pink: #f2c1ea;
+  --color-pink-strong: #e793cc;
+  --color-lavender: #ad99d5;
+  --color-cream: #f7f2ea;
+  --color-surface: #ebe6e6;
+  --color-ink: #2b2723;
+  --color-muted: #7a746e;
+  --color-desktop: #9db4ee;
+
+  --radius-card: 1rem;
+  --radius-panel: 1.5rem;
+
+  /* Tipografías cargadas con next/font/google */
+  --font-sans: var(--font-outfit), system-ui, sans-serif;
+  --font-slide: var(--font-space-mono), ui-monospace, monospace;
+  --font-mono: var(--font-space-mono), ui-monospace, monospace;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --font-heading: var(--font-sans);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+}
+
+:root {
+  --background: #f7f2ea;
+  --foreground: #2b2723;
+  --card: #fbf8f3;
+  --card-foreground: #2b2723;
+  --popover: #fbf8f3;
+  --popover-foreground: #2b2723;
+  --primary: #2b2723;
+  --primary-foreground: #f7f2ea;
+  --secondary: #ebe6e6;
+  --secondary-foreground: #2b2723;
+  --muted-foreground: #7a746e;
+  --accent: #f2c1ea;
+  --accent-foreground: #2b2723;
+  --destructive: #d94862;
+  --border: #e3dcd3;
+  --input: #dcd4ca;
+  --ring: #2b2723;
+  --radius: 0.9rem;
+  --sidebar: #f3ede6;
+  --sidebar-foreground: #2b2723;
+  --sidebar-primary: #dfe600;
+  --sidebar-primary-foreground: #2b2723;
+  --sidebar-accent: #eae2d9;
+  --sidebar-accent-foreground: #2b2723;
+  --sidebar-border: #e3dcd3;
+  --sidebar-ring: #2b2723;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html,
+  body {
+    @apply bg-cream text-ink font-sans antialiased;
+  }
+}
